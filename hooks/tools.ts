@@ -19,7 +19,7 @@ type Report = { session_id: string; state: string; cwd: string; sandbox: string 
 /** The settings start reads, from userConfig. */
 type Ctx = { maxRunningSessions: number; minFreeGb: number }
 
-const TOOLS = ['start', 'status'] as const
+const TOOLS = ['start', 'send', 'status', 'stop'] as const
 type ToolName = (typeof TOOLS)[number]
 
 const EFFORT: Prop = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }
@@ -40,14 +40,24 @@ const SCHEMAS: Record<ToolName, Schema> = {
     sandbox: { type: 'string', enum: ['workspace-write', 'read-only'], default: 'workspace-write' },
     network: { type: 'boolean', default: false },
   }, ['task']),
+  send: object({
+    session_id: TEXT, message: TEXT, mode: { type: 'string', enum: ['auto', 'steer', 'new_turn'], default: 'auto' }, model: { type: 'string' }, effort: EFFORT,
+  }, ['session_id', 'message']),
   status: object({ session_id: TEXT, all: { type: 'boolean', default: false, description: 'Every Codex session in this Claude session, not only yours.' } }),
+  stop: object({
+    session_id: TEXT, all_mine: { type: 'boolean', description: 'Stop every Codex session you own. Give this or session_id.' },
+    mode: { type: 'string', enum: ['interrupt', 'close'], default: 'interrupt' },
+  }),
 }
 
 const DESCRIPTIONS: Record<ToolName, string> = {
   start: 'Start a Codex session on a task; returns once its first turn runs. Write the task with the codex-swarm:codex-brief skill. ' +
-    'Codex works in your own folder unless you give cwd, or worktree for a git worktree of that name. You own the session: check it with status.',
+    'Codex works in your own folder unless you give cwd, or worktree for a git worktree of that name. You own the session: check it with status, message it with send, end it with stop.',
+  send: 'Send a message to a Codex session you own. It steers the running turn, or starts a new turn when none runs. ' +
+    'Write follow-ups as the codex-swarm:codex-brief skill says. model and effort apply only to a new turn.',
   status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals. Never waits. ' +
     'Give session_id for one session, or all for every Codex session in this Claude session.',
+  stop: 'Stop a Codex session you own, or all of yours. interrupt ends the running turn and keeps the session for send; close also ends the session.',
 }
 
 const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
@@ -148,6 +158,16 @@ async function start($: EngineInterface, ctx: Ctx, e: Input): Promise<Result> {
   return { ok: true, session: reply.session, worktree, warnings }
 }
 
+async function send($: EngineInterface, e: Input): Promise<Result> {
+  const input = checked(SCHEMAS.send, e)
+  if (input.ok === false) return input as Failure
+  // Slice 9a fills model and effort for a new turn here.
+  const { session_id, message, mode, model, effort } = input
+  const reply = await ask($, 'POST', `/sessions/${id(session_id)}/send`, { caller: caller(e), message, mode, model, effort })
+  if (!reply.ok) return fromReply(reply)
+  return { ok: true, session_id, delivered: reply.delivered, turn_id: reply.turnId }
+}
+
 async function status($: EngineInterface, e: Input): Promise<Result> {
   const input = checked(SCHEMAS.status, e)
   if (input.ok === false) return input as Failure
@@ -167,6 +187,27 @@ async function status($: EngineInterface, e: Input): Promise<Result> {
   // Slice 9a adds the saved defaults to this result.
   const codex = { state: c.state, reason: c.reason ?? null, used_percent: c.usedPercent ?? null, resets_at: c.resetsAt ?? null, plan: c.plan ?? null }
   return { ok: true, codex, sessions, approvals }
+}
+
+async function stop($: EngineInterface, e: Input): Promise<Result> {
+  const input = checked(SCHEMAS.stop, e)
+  if (input.ok === false) return input as Failure
+  const mine = input.all_mine === true
+  if ((input.session_id !== undefined) === mine) return failure('bad_input', 'give session_id or all_mine: true, one of the two')
+  const mode = (input.mode as string | undefined) ?? 'interrupt'
+  let ids = [input.session_id as string]
+  if (mine) {
+    const listed = await ask($, 'GET', `/status?owner=${id(caller(e))}`)
+    if (!listed.ok) return fromReply(listed)
+    ids = sessionsOf(listed).filter((r) => (mode === 'close' ? r.state !== 'closed' : isLive(r))).map((r) => r.session_id)
+  }
+  const stopped: { session_id: string; state: unknown }[] = []
+  for (const one of ids) {
+    const reply = await ask($, 'POST', `/sessions/${id(one)}/stop`, { caller: caller(e), mode })
+    if (!reply.ok) return { ...fromReply(reply), stopped }
+    stopped.push({ session_id: one, state: reply.state })
+  }
+  return { ok: true, stopped }
 }
 
 /**
@@ -190,11 +231,13 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   const answer = (result: Result) => ({ result: JSON.stringify(result) })
   const crashed = (err: unknown): Failure => failure('bridge_failed', `the tool failed: ${err instanceof Error ? err.message : String(err)}`)
   on('tool.run', { tool: 'mcp__codex-swarm__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__codex-swarm__send' }, async ($, e) => answer(await send($, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__codex-swarm__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
   on('tool.call', { tool: 'mcp__codex-swarm__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
   // A loop that starts while Codex is unavailable is not shown the tools. A
   // loop shown them earlier keeps them, and its calls get `unavailable`.
   on('tool.offer', {
-    tool: ['mcp__codex-swarm__start', 'mcp__codex-swarm__status'], for: 'list',
+    tool: ['mcp__codex-swarm__start', 'mcp__codex-swarm__send', 'mcp__codex-swarm__status', 'mcp__codex-swarm__stop'], for: 'list',
   }, async ($, e, next) =>
     ((await availabilityNow($)).state === 'unavailable' ? { isOffered: false } : next(e)))
 }

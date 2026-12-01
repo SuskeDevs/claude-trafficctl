@@ -23,5 +23,5 @@ test('register runs with the default settings and adds the bridge and tool hooks
 
   register(on, { approvalSeconds: 120, maxRunningSessions: 4, minFreeGb: 5 })
 
-  expect(added).toEqual(['session.start', 'session.end', 'tool.run', 'tool.call', 'tool.offer'])
+  expect(added).toEqual(['session.start', 'session.end', 'tool.run', 'tool.run', 'tool.run', 'tool.call', 'tool.offer'])
 })

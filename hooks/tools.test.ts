@@ -11,7 +11,7 @@ const REPO = '/home/u/repo'
 const MANAGER = `${REPO}/.claude/worktrees/manager`
 const ALPHA = `${REPO}/.claude/worktrees/codex-alpha`
 const UNAVAILABLE = { ok: false, error: 'unavailable', message: 'usage limit reached', retry_after: '2030-01-01T00:00:00Z' }
-const NAMES = ['start', 'status'] as const
+const NAMES = ['start', 'send', 'status', 'stop'] as const
 const PROVIDER = { plugin: 'codex-swarm', tier: 'user' } as const
 const tool = (name: string) => `mcp__codex-swarm__${name}` as const
 const row = (n: number, owner: string, state = 'running', sandbox = 'workspace-write') => ({ session_id: `cx-${n}`, owner, cwd: REPO, sandbox, state })
@@ -60,6 +60,8 @@ function machine(on: On) {
     if (w.fail[route] !== undefined) return reply(w.fail[route])
     if (route === 'GET /health' || route === 'GET /snapshot') return reply({ version: '0.1.0', pid: 7, codex: w.codex, seq: 0, sessions: [] })
     if (route === 'GET /status') return reply({ codex: w.codex, sessions: w.sessions.filter((s) => owner === null || s.owner === owner), approvals: [] })
+    if (route === 'POST /sessions/:id/send') return reply({ delivered: 'steered', turnId: 't-2' })
+    if (route === 'POST /sessions/:id/stop') return reply({ state: body.mode === 'close' ? 'closed' : 'interrupted' })
     if (route === 'POST /sessions') {
       w.sessions.push({ ...row(w.sessions.length + 1, body.owner!, 'running', body.sandbox), cwd: body.cwd! })
       return reply({ session: w.sessions.at(-1) })
@@ -98,7 +100,7 @@ test('the four tools are listed at session start, in the prompt, and the debug l
     expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
   }
   expect(w.registered[0]!.description).toContain('codex-swarm:codex-brief')
-  expect(w.registered.map((t) => t.inputSchema.required)).toEqual([['task'], undefined])
+  expect(w.registered.map((t) => t.inputSchema.required)).toEqual([['task'], ['session_id', 'message'], undefined, undefined])
   // With CODEX_SWARM_DEBUG_LAUNCH=1 set, a session start still launches nothing.
   expect(w.runs).toEqual(['codex --version'])
   expect(w.fetches).toEqual(['GET /health'])
@@ -119,7 +121,9 @@ test('each tool checks its input before it reaches the bridge', async ($, on) =>
     ['start', { task: 'x', effort: 'huge' }, 'effort must be one of'], ['start', { task: 'x', network: 'yes' }, 'network must be true or false'],
     ['start', { task: 'x', colour: 'red' }, 'colour is not a field'], ['start', { task: 'x', cwd: 'repo' }, 'absolute'],
     ['start', { task: 'x', cwd: REPO, worktree: 'alpha' }, 'cwd or worktree, not both'],
-    ['status', { all: 'yes' }, 'all must be'],
+    ['send', { session_id: 'cx-1' }, 'message is required'], ['send', { session_id: 'cx-1', message: 'x', mode: 'later' }, 'mode must be'],
+    ['status', { all: 'yes' }, 'all must be'], ['stop', {}, 'one of the two'], ['stop', { session_id: 'cx-1', all_mine: true }, 'one of the two'],
+    ['stop', { session_id: 'cx-1', mode: 'kill' }, 'mode must be'],
   ]
   for (const [name, input, why] of bad) expect(await use($, name, input)).toEqual({ ok: false, error: 'bad_input', message: expect.stringContaining(why) })
   expect(w.fetches).toEqual(['GET /health'])
@@ -193,6 +197,19 @@ test('a bridge that will not start gives bridge_failed with what the launcher sa
   await boot($, on, (w) => (w.launchOk = false))
 
   expect(await use($, 'status')).toEqual({ ok: false, error: 'bridge_failed', message: 'the codex-swarm bridge did not start (code 1)' })
+})
+
+test('send and stop pass the caller and their input to the bridge, and its refusals back', async ($, on) => {
+  const { w } = await boot($, on, (w) => (w.sessions = [row(1, 'a1'), row(2, 'main'), row(3, 'main', 'completed')]))
+
+  expect(await use($, 'send', { session_id: 'cx-1', message: 'also run the tests', mode: 'steer' }, 'a1'))
+    .toEqual({ ok: true, session_id: 'cx-1', delivered: 'steered', turn_id: 't-2' })
+  expect(posts(w, '/sessions/cx-1/send')).toEqual([{ caller: 'a1', message: 'also run the tests', mode: 'steer' }])
+  expect(await use($, 'stop', { session_id: 'cx-1' }, 'a1')).toEqual({ ok: true, stopped: [{ session_id: 'cx-1', state: 'interrupted' }] })
+  expect(await use($, 'stop', { all_mine: true, mode: 'close' })).toEqual({ ok: true, stopped: [{ session_id: 'cx-2', state: 'closed' }, { session_id: 'cx-3', state: 'closed' }] })
+  expect([...posts(w, '/sessions/cx-1/stop'), ...posts(w, '/sessions/cx-2/stop')]).toEqual([{ caller: 'a1', mode: 'interrupt' }, { caller: 'main', mode: 'close' }])
+  w.fail['POST /sessions/:id/stop'] = { ok: false, error: 'not_owner', message: 'cx-1 is not owned by a2 or an agent above it' }
+  expect(await use($, 'stop', { session_id: 'cx-1' }, 'a2')).toEqual({ ...w.fail['POST /sessions/:id/stop'], stopped: [] })
 })
 
 test('the /events loop a tool starts keeps polling after the tool has returned', async ($, on) => {
