@@ -1,8 +1,9 @@
 // The plugin's way in: HTTP on a Unix socket (plan 7.2). Bodies are JSON, every
 // response has ok, and errors are { ok: false, error, message } with the codes
-// of plan 8. Approvals come in slice 5; until then approvals lists are empty.
+// of plan 8.
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Approvals, Decision } from './approvals.ts'
 import { line } from './log.ts'
 import type { Log } from './log.ts'
 import { RpcError } from './rpc.ts'
@@ -13,7 +14,7 @@ export type Codex = {
   plan: string | null; usedPercent: number | null; windowMins: number | null
 }
 export type Bridge = {
-  version: string; log: Log; sessions: Sessions; codex: () => Codex; codexVersion: () => string | null
+  version: string; log: Log; sessions: Sessions; approvals: Approvals; codex: () => Codex; codexVersion: () => string | null
   ensure: (refresh: boolean) => Promise<void> // starts the app-server if needed; refresh reads the account and limits again
   polled: () => void // an /events poll came in, for the idle and orphan timers
   shutdown: (interrupt: boolean, why: string) => void
@@ -21,7 +22,7 @@ export type Bridge = {
 type Input = Record<string, unknown>
 type Route = (body: Input, query: Input, signal: AbortSignal, id: string) => Promise<object>
 
-const STATUS: Record<string, number> = { bad_input: 400, not_owner: 403, not_found: 404, unavailable: 503, bridge_failed: 500 }
+const STATUS: Record<string, number> = { bad_input: 400, not_owner: 403, not_found: 404, already_answered: 409, gone: 410, unavailable: 503, bridge_failed: 500 }
 const fail = (code: string, message: string, extra: object = {}) => Object.assign(new Error(message), { code, extra })
 export const isLive = (r: SessionReport): boolean => r.state === 'running' || r.state.startsWith('needs_')
 
@@ -52,7 +53,7 @@ async function readBody(req: IncomingMessage): Promise<Input> {
 }
 
 export function createHttp(bridge: Bridge) {
-  const { log, sessions } = bridge
+  const { log, sessions, approvals } = bridge
   const agents = new Map<string, string | undefined>() // agent id to parent id, from POST /agents
   const delivered = new Set<string>() // "owner session turn" for each turn end /wait has handed out
 
@@ -62,12 +63,13 @@ export function createHttp(bridge: Bridge) {
     return found
   }
 
-  // Decision 9: the owner and the agents above it may act on a session, and main always may.
-  function owned(body: Input, id: string): void {
-    const caller = field(body, 'caller', true)
-    let agent: string | undefined = report(id).owner
+  // Decision 9: the owner and the agents above it may act on a session or its approvals, and main always may.
+  function owned(body: Input, id: string, owner = report(id).owner): string {
+    const caller = field(body, 'caller', true) as string
+    let agent: string | undefined = owner
     for (let hops = 0; agent !== undefined && agent !== caller && hops < 100; hops++) agent = agents.get(agent)
     if (agent !== caller && caller !== 'main') throw fail('not_owner', `${id} is not owned by ${caller} or an agent below it`)
+    return caller
   }
 
   async function ready(): Promise<void> {
@@ -102,7 +104,7 @@ export function createHttp(bridge: Bridge) {
       owned(body, id)
       return { state: await sessions.stop(id, field(body, 'mode', false, ['interrupt', 'close']) as 'interrupt' | 'close' | undefined) }
     },
-    // Returns once a watched turn has ended and that end has not yet gone to this owner; then it has.
+    // Returns once a watched turn has ended, or the owner has an approval, that has not yet gone to this owner; then it has.
     'GET /wait': async (_body, query, signal) => {
       const owner = field(query, 'owner', true) as string
       const ids = field(query, 'ids')?.split(',')
@@ -111,17 +113,33 @@ export function createHttp(bridge: Bridge) {
         const watched = ids?.map(report) ?? sessions.list(owner)
         const ended = watched.filter((r) => !isLive(r) && r.state !== 'closed' && !delivered.has(`${owner} ${r.session_id} ${r.turn_id}`))
         if (signal.aborted) return {} // the caller hung up, so nothing is handed out
+        const fresh = approvals.deliver(owner) // any of the owner's, watched or not (plan 8.4)
+        if (fresh.length > 0) {
+          return { reason: fresh.every((a) => a.kind === 'question') ? 'question' : 'approval', sessions: watched, approvals: approvals.forOwner(owner) }
+        }
         for (const r of ended) delivered.add(`${owner} ${r.session_id} ${r.turn_id}`)
-        if (ended.length > 0) return { reason: 'completed', sessions: watched, approvals: [] }
-        if (!watched.some(isLive)) return { reason: 'nothing_running', sessions: watched, approvals: [] }
+        if (ended.length > 0) return { reason: 'completed', sessions: watched, approvals: approvals.forOwner(owner) }
+        if (!watched.some(isLive)) return { reason: 'nothing_running', sessions: watched, approvals: approvals.forOwner(owner) }
         if (Date.now() >= deadline) return { reason: 'timeout' }
         await log.next(deadline - Date.now(), signal)
       }
     },
-    'GET /status': async (_body, query) => ({
-      codex: bridge.codex(), sessions: sessions.list(query.all === 'true' ? undefined : field(query, 'owner', true)), approvals: [],
-    }),
-    'POST /owners/transfer': async (body) => ({ moved: sessions.transfer(field(body, 'from', true) as string, field(body, 'to', true) as string) }),
+    'GET /status': async (_body, query) => {
+      const owner = query.all === 'true' ? undefined : field(query, 'owner', true)
+      return { codex: bridge.codex(), sessions: sessions.list(owner), approvals: owner === undefined ? approvals.all() : approvals.forOwner(owner) }
+    },
+    'POST /approvals/:id/answer': async (body, _query, _signal, id) => {
+      const approval = approvals.get(id)
+      const caller = owned(body, id, approval.owner)
+      const decision = field(body, 'decision', true, ['approve', 'approve_for_session', 'deny', 'escalate']) as Decision
+      const by = (field(body, 'by', false, ['owner', 'person']) ?? 'owner') as 'owner' | 'person'
+      const done = await approvals.answer(id, { decision, reason: field(body, 'reason', true) as string, answers: body.answers, by, caller })
+      return { ...done, session_state: sessions.report(approval.session_id)?.state ?? null }
+    },
+    'POST /owners/transfer': async (body) => {
+      const [from, to] = [field(body, 'from', true) as string, field(body, 'to', true) as string]
+      return { moved: sessions.transfer(from, to), approvals: approvals.transfer(from, to) }
+    },
     'POST /agents': async ({ agents: list }) => {
       const valid = (a: { id?: unknown; parentId?: unknown } | null) => typeof a?.id === 'string' && (a.parentId == null || typeof a.parentId === 'string')
       if (!Array.isArray(list) || !list.every(valid)) throw fail('bad_input', 'agents must be a list of { id, parentId }')
@@ -142,7 +160,7 @@ export function createHttp(bridge: Bridge) {
     // What a reloaded plugin needs to redraw the graph; its /events loop goes on after seq.
     'GET /snapshot': async () => ({
       version: bridge.version, pid: process.pid, codex: bridge.codex(), seq: log.seq(), sessions: sessions.list(),
-      agents: [...agents].map(([id, parentId]) => ({ id, parentId: parentId ?? null })), approvals: [],
+      agents: [...agents].map(([id, parentId]) => ({ id, parentId: parentId ?? null })), approvals: approvals.all(),
     }),
     'POST /shutdown': async (body) => {
       setImmediate(() => bridge.shutdown(body.interrupt !== false, 'asked by /shutdown'))
@@ -152,15 +170,15 @@ export function createHttp(bridge: Bridge) {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://bridge')
-    const match = /^\/sessions\/([^/]+)\/(send|stop)$/.exec(url.pathname)
-    const key = `${req.method ?? 'GET'} ${match ? `/sessions/:id/${match[2]}` : url.pathname}`
+    const match = /^\/(sessions|approvals)\/([^/]+)\/(send|stop|answer)$/.exec(url.pathname)
+    const key = `${req.method ?? 'GET'} ${match ? `/${match[1]}/:id/${match[3]}` : url.pathname}`
     const hungUp = new AbortController()
     res.on('close', () => hungUp.abort())
     let reply: { ok: boolean; error?: string; [field: string]: unknown }
     try {
       const route = routes[key]
       if (route === undefined) throw fail('not_found', `no route ${key}`)
-      reply = { ok: true, ...(await route(await readBody(req), Object.fromEntries(url.searchParams), hungUp.signal, match?.[1] ?? '')) }
+      reply = { ok: true, ...(await route(await readBody(req), Object.fromEntries(url.searchParams), hungUp.signal, match?.[2] ?? '')) }
     } catch (error) {
       const { code, extra, message } = (error ?? {}) as { code?: unknown; extra?: object; message?: string }
       const known = typeof code === 'string' && Object.hasOwn(STATUS, code) ? code : undefined

@@ -1,10 +1,10 @@
 // The plugin's way in: HTTP on a Unix socket (plan 7.2). Bodies are JSON, every
 // response has ok, and errors are { ok: false, error, message } with the codes
-// of plan 8. Approvals come in slice 5; until then approvals lists are empty.
+// of plan 8.
 import { createServer } from 'node:http';
 import { line } from './log.js';
 import { RpcError } from './rpc.js';
-const STATUS = { bad_input: 400, not_owner: 403, not_found: 404, unavailable: 503, bridge_failed: 500 };
+const STATUS = { bad_input: 400, not_owner: 403, not_found: 404, already_answered: 409, gone: 410, unavailable: 503, bridge_failed: 500 };
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code, extra });
 export const isLive = (r) => r.state === 'running' || r.state.startsWith('needs_');
 // A string field, checked against allowed when that is given.
@@ -35,7 +35,7 @@ async function readBody(req) {
     return body;
 }
 export function createHttp(bridge) {
-    const { log, sessions } = bridge;
+    const { log, sessions, approvals } = bridge;
     const agents = new Map(); // agent id to parent id, from POST /agents
     const delivered = new Set(); // "owner session turn" for each turn end /wait has handed out
     function report(id) {
@@ -44,14 +44,15 @@ export function createHttp(bridge) {
             throw fail('not_found', `no Codex session ${id}`);
         return found;
     }
-    // Decision 9: the owner and the agents above it may act on a session, and main always may.
-    function owned(body, id) {
+    // Decision 9: the owner and the agents above it may act on a session or its approvals, and main always may.
+    function owned(body, id, owner = report(id).owner) {
         const caller = field(body, 'caller', true);
-        let agent = report(id).owner;
+        let agent = owner;
         for (let hops = 0; agent !== undefined && agent !== caller && hops < 100; hops++)
             agent = agents.get(agent);
         if (agent !== caller && caller !== 'main')
             throw fail('not_owner', `${id} is not owned by ${caller} or an agent below it`);
+        return caller;
     }
     async function ready() {
         await bridge.ensure(bridge.codex().state !== 'ready');
@@ -86,7 +87,7 @@ export function createHttp(bridge) {
             owned(body, id);
             return { state: await sessions.stop(id, field(body, 'mode', false, ['interrupt', 'close'])) };
         },
-        // Returns once a watched turn has ended and that end has not yet gone to this owner; then it has.
+        // Returns once a watched turn has ended, or the owner has an approval, that has not yet gone to this owner; then it has.
         'GET /wait': async (_body, query, signal) => {
             const owner = field(query, 'owner', true);
             const ids = field(query, 'ids')?.split(',');
@@ -96,21 +97,37 @@ export function createHttp(bridge) {
                 const ended = watched.filter((r) => !isLive(r) && r.state !== 'closed' && !delivered.has(`${owner} ${r.session_id} ${r.turn_id}`));
                 if (signal.aborted)
                     return {}; // the caller hung up, so nothing is handed out
+                const fresh = approvals.deliver(owner); // any of the owner's, watched or not (plan 8.4)
+                if (fresh.length > 0) {
+                    return { reason: fresh.every((a) => a.kind === 'question') ? 'question' : 'approval', sessions: watched, approvals: approvals.forOwner(owner) };
+                }
                 for (const r of ended)
                     delivered.add(`${owner} ${r.session_id} ${r.turn_id}`);
                 if (ended.length > 0)
-                    return { reason: 'completed', sessions: watched, approvals: [] };
+                    return { reason: 'completed', sessions: watched, approvals: approvals.forOwner(owner) };
                 if (!watched.some(isLive))
-                    return { reason: 'nothing_running', sessions: watched, approvals: [] };
+                    return { reason: 'nothing_running', sessions: watched, approvals: approvals.forOwner(owner) };
                 if (Date.now() >= deadline)
                     return { reason: 'timeout' };
                 await log.next(deadline - Date.now(), signal);
             }
         },
-        'GET /status': async (_body, query) => ({
-            codex: bridge.codex(), sessions: sessions.list(query.all === 'true' ? undefined : field(query, 'owner', true)), approvals: [],
-        }),
-        'POST /owners/transfer': async (body) => ({ moved: sessions.transfer(field(body, 'from', true), field(body, 'to', true)) }),
+        'GET /status': async (_body, query) => {
+            const owner = query.all === 'true' ? undefined : field(query, 'owner', true);
+            return { codex: bridge.codex(), sessions: sessions.list(owner), approvals: owner === undefined ? approvals.all() : approvals.forOwner(owner) };
+        },
+        'POST /approvals/:id/answer': async (body, _query, _signal, id) => {
+            const approval = approvals.get(id);
+            const caller = owned(body, id, approval.owner);
+            const decision = field(body, 'decision', true, ['approve', 'approve_for_session', 'deny', 'escalate']);
+            const by = (field(body, 'by', false, ['owner', 'person']) ?? 'owner');
+            const done = await approvals.answer(id, { decision, reason: field(body, 'reason', true), answers: body.answers, by, caller });
+            return { ...done, session_state: sessions.report(approval.session_id)?.state ?? null };
+        },
+        'POST /owners/transfer': async (body) => {
+            const [from, to] = [field(body, 'from', true), field(body, 'to', true)];
+            return { moved: sessions.transfer(from, to), approvals: approvals.transfer(from, to) };
+        },
         'POST /agents': async ({ agents: list }) => {
             const valid = (a) => typeof a?.id === 'string' && (a.parentId == null || typeof a.parentId === 'string');
             if (!Array.isArray(list) || !list.every(valid))
@@ -135,7 +152,7 @@ export function createHttp(bridge) {
         // What a reloaded plugin needs to redraw the graph; its /events loop goes on after seq.
         'GET /snapshot': async () => ({
             version: bridge.version, pid: process.pid, codex: bridge.codex(), seq: log.seq(), sessions: sessions.list(),
-            agents: [...agents].map(([id, parentId]) => ({ id, parentId: parentId ?? null })), approvals: [],
+            agents: [...agents].map(([id, parentId]) => ({ id, parentId: parentId ?? null })), approvals: approvals.all(),
         }),
         'POST /shutdown': async (body) => {
             setImmediate(() => bridge.shutdown(body.interrupt !== false, 'asked by /shutdown'));
@@ -144,8 +161,8 @@ export function createHttp(bridge) {
     };
     async function handle(req, res) {
         const url = new URL(req.url ?? '/', 'http://bridge');
-        const match = /^\/sessions\/([^/]+)\/(send|stop)$/.exec(url.pathname);
-        const key = `${req.method ?? 'GET'} ${match ? `/sessions/:id/${match[2]}` : url.pathname}`;
+        const match = /^\/(sessions|approvals)\/([^/]+)\/(send|stop|answer)$/.exec(url.pathname);
+        const key = `${req.method ?? 'GET'} ${match ? `/${match[1]}/:id/${match[3]}` : url.pathname}`;
         const hungUp = new AbortController();
         res.on('close', () => hungUp.abort());
         let reply;
@@ -153,7 +170,7 @@ export function createHttp(bridge) {
             const route = routes[key];
             if (route === undefined)
                 throw fail('not_found', `no route ${key}`);
-            reply = { ok: true, ...(await route(await readBody(req), Object.fromEntries(url.searchParams), hungUp.signal, match?.[1] ?? '')) };
+            reply = { ok: true, ...(await route(await readBody(req), Object.fromEntries(url.searchParams), hungUp.signal, match?.[2] ?? '')) };
         }
         catch (error) {
             const { code, extra, message } = (error ?? {});

@@ -7,6 +7,7 @@ const flags = new Set(process.argv.slice(2));
 const received = [];
 // Open server requests: their id, and the cue request waiting for the answer.
 const asked = new Map();
+const askedInTurn = new Map(); // server requests sent by an ask: turn
 let asks = 0;
 let buffer = '';
 // Threads and turns, for the session tests. Ids count up from 1 in each fake process.
@@ -31,6 +32,15 @@ function handle(message) {
     const { id, method, params = {} } = message;
     if (method === undefined) {
         // An answer to one of our server requests: hand it to the cue that asked.
+        const inTurn = askedInTurn.get(String(id));
+        if (inTurn !== undefined) {
+            // Codex resolves the request, then the turn ends with the answer it got as its final message.
+            const { threadId, turn } = inTurn;
+            notify('serverRequest/resolved', { threadId, requestId: id });
+            running.delete(String(threadId));
+            notify('item/completed', { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'final', text: JSON.stringify(message.result ?? message), phase: 'final_answer' } });
+            return notify('turn/completed', { threadId, turn: { ...turn, status: 'completed' } });
+        }
         const cueId = asked.get(String(id));
         asked.delete(String(id));
         answer(cueId, { answer: message });
@@ -88,6 +98,14 @@ function handle(message) {
                     notify('item/completed', { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'final', text: text.slice(7), phase: 'final_answer' } });
                     notify('turn/completed', { threadId, turn: { ...turn, status: 'completed' } });
                 }, 50);
+            }
+            // A task that starts with "ask:" asks to run the rest as a command, as Codex does (plan 4.5 row 9).
+            if (text.startsWith('ask:')) {
+                asks += 1;
+                askedInTurn.set(`srv-${asks}`, { threadId, turn });
+                const availableDecisions = ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: text.slice(4).split(' ') } }, 'cancel'];
+                const ask = { kind: 'command', threadId, turnId: turn.id, itemId: 'exec-1', reason: 'needs the network', command: text.slice(4), cwd: '/work/repo', availableDecisions };
+                setTimeout(() => write({ id: `srv-${asks}`, method: 'item/commandExecution/requestApproval', params: ask }), 50);
             }
             return answer(id, { turn });
         }

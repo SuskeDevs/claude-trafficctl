@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { createApprovals } from '../src/approvals.ts'
+import type { AnswerInput, Approvals, Decision } from '../src/approvals.ts'
+import { createClient } from '../src/rpc.ts'
+import { createSessions } from '../src/sessions.ts'
+import type { ServerNotificationEnvelope as Note } from '../src/protocol/ServerNotificationEnvelope.d.ts'
+import type { ServerRequest } from '../src/protocol/ServerRequest.d.ts'
+
+const fake = fileURLToPath(new URL('./fake-app-server.js', import.meta.url))
+const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected
+const as = (decision: Decision, reason = 'The plan covers it.', answers?: unknown): AnswerInput => ({ decision, reason, answers, by: 'owner', caller: 'a-1' })
+const ask = (method: string, params: object, id: number | string = 1) => ({ id, method, params: { threadId: 'thr-1', turnId: 't', itemId: 'i', ...params } }) as ServerRequest
+const command = 'item/commandExecution/requestApproval'
+type Event = { type: string; [field: string]: unknown }
+
+// Approvals on their own, with what they send to Codex and steer recorded.
+function bare() {
+  const [sent, events, steers]: [unknown[][], Event[], string[][]] = [[], [], []]
+  const session = { owner: 'a-1', thread_id: 'thr-1', subagents: [] }
+  const approvals = createApprovals({
+    respond: (id, result) => void sent.push([id, result]), respondError: (id, n, text) => void sent.push([id, `${n} ${text}`]),
+    emit: (event) => void events.push(event), session: (id) => id === 'cx-1' ? session : undefined,
+    steer: async (id, text) => void steers.push([id, text]), now: () => 5_000,
+  })
+  return { approvals, sent, events, steers }
+}
+
+test('each kind of request becomes an Approval, and each decision the response Codex expects', async () => {
+  const { approvals, sent, events, steers } = bare()
+  const offered = ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['curl'] } }, 'cancel']
+  const network = { host: 'example.com', protocol: 'https' }
+  const a1 = approvals.open(ask(command, { kind: 'command', command: 'curl x', cwd: '/r', reason: 'net', networkApprovalContext: network, availableDecisions: offered }), 'cx-1')
+  assert.deepEqual([a1?.approval_id, a1?.kind, a1?.command, a1?.cwd, a1?.reason, a1?.network, a1?.owner, a1?.from_subagent], ['ap-1', 'command', 'curl x', '/r', 'net', network, 'a-1', null])
+  assert.deepEqual([a1?.decisions, a1?.opened_at, a1?.delivered_at, a1?.age_s], [['approve', 'approve_for_session', 'deny', 'escalate'], new Date(5_000).toISOString(), null, 0])
+  const item = { type: 'fileChange', id: 'f1', changes: [{ path: '/r/a.ts', kind: { type: 'update', move_path: null }, diff: '' }], status: 'inProgress' }
+  approvals.onNotification({ method: 'item/started', params: { threadId: 'thr-1', turnId: 't', item } } as Note)
+  const a2 = approvals.open(ask('item/fileChange/requestApproval', { itemId: 'f1', reason: 'write' }, 2), 'cx-1')
+  assert.deepEqual([a2?.kind, a2?.files, a2?.reason], ['file_change', [{ path: '/r/a.ts', kind: 'update' }], 'write'])
+  const permissions = ask('item/permissions/requestApproval', { cwd: '/r', reason: 'net', permissions: { network: { enabled: true }, fileSystem: null } }, 3)
+  for (const id of [3, 4, 5]) assert.equal(approvals.open({ ...permissions, id }, 'cx-1')?.kind, 'permissions')
+  const questions = [{ id: 'q1', header: 'Pick', question: 'Which?', isOther: false, isSecret: false, options: [{ label: 'A', description: '' }] }]
+  const a6 = approvals.open(ask('item/tool/requestUserInput', { questions, isBlocking: true }, 6), 'cx-1')
+  assert.deepEqual([a6?.questions, a6?.decisions], [[{ id: 'q1', header: 'Pick', question: 'Which?', options: ['A'] }], ['approve', 'escalate']])
+  assert.deepEqual(approvals.open(ask(command, { kind: 'command', availableDecisions: ['accept', 'decline'] }, 7), 'cx-1')?.decisions, ['approve', 'deny', 'escalate'])
+  assert.equal(events.filter((event) => event.type === 'approval.opened').length, 7)
+
+  for (const [id, wrong] of [['ap-1', as('escalate')], ['ap-6', as('deny')], ['ap-6', as('approve', 'x', { q2: ['A'] })]] as const) {
+    await assert.rejects(approvals.answer(id, wrong), code('bad_input'))
+  }
+  const answers = [as('approve_for_session'), as('approve_for_session'), as('approve'), as('approve_for_session'), as('deny', 'Stay offline.'), as('approve', 'x', { q1: ['A'] }), as('approve_for_session')]
+  const applied = []
+  for (const [i, input] of answers.entries()) applied.push((await approvals.answer(`ap-${i + 1}`, input)).applied)
+  assert.deepEqual(applied, ['acceptWithExecpolicyAmendment', 'acceptForSession', 'accept', 'acceptForSession', 'decline', 'answered', 'accept'])
+  const granted = { network: { enabled: true } }
+  assert.deepEqual(sent, [
+    [1, { decision: offered[1] }], [2, { decision: 'acceptForSession' }], [3, { permissions: granted, scope: 'turn' }], [4, { permissions: granted, scope: 'session' }],
+    [5, { permissions: {}, scope: 'turn' }], [6, { answers: { q1: { answers: ['A'] } } }], [7, { decision: 'accept' }],
+  ])
+  assert.deepEqual([steers, approvals.all()], [[['cx-1', 'Denied: Stay offline.']], []])
+})
+
+test('a request not ours is refused, MCP elicitation is declined, and both are logged as unknown_request', () => {
+  const { approvals, sent, events } = bare()
+  assert.equal(approvals.open(ask(command, { threadId: 'elsewhere' }), undefined), undefined)
+  approvals.open(ask('item/tool/call', {}, 2), 'cx-1')
+  approvals.open(ask('mcpServer/elicitation/request', { mode: 'url' }, 3), 'cx-1')
+  assert.deepEqual(sent, [
+    [1, `-32601 codex_swarm does not handle ${command} on this thread`], [2, '-32601 codex_swarm does not handle item/tool/call'],
+    [3, { action: 'decline', content: null, _meta: null }],
+  ])
+  assert.deepEqual(events.map((event) => [event.type, event.method, event.thread_id]), [
+    ['unknown_request', command, 'elsewhere'], ['unknown_request', 'item/tool/call', 'thr-1'], ['unknown_request', 'mcpServer/elicitation/request', 'thr-1'],
+  ])
+})
+
+// Sessions and approvals on a fresh fake app-server, wired as main.ts wires them.
+function wired(t: TestContext) {
+  const events: Event[] = []
+  const client = createClient({
+    argv: [process.execPath, fake],
+    onNotification: (n) => [approvals.onNotification(n), sessions.onNotification(n)],
+    onServerRequest: (request) => sessions.onServerRequest(request),
+  })
+  const sessions = createSessions(client, { emit: (event) => void events.push(event), onServerRequest: (request, id) => void approvals.open(request, id) })
+  const approvals: Approvals = createApprovals({
+    respond: client.respond, respondError: client.respondError, emit: (event) => void events.push(event),
+    session: sessions.report, steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }),
+  })
+  t.after(() => client.close(200))
+  // Codex's request; it settles with our answer once one is sent.
+  const request = (threadId: string) => client.request<{ answer: { result?: unknown } }>('fake/serverRequest', { method: command, params: { kind: 'command', threadId } })
+  const opened = async (count: number) => { for (let i = 0; i < 50 && approvals.all().length < count; i++) await sleep(10) }
+  return { client, sessions, approvals, events, request, opened, note: (method: string, params: object) => client.request('fake/notify', { method, params }) }
+}
+
+test('a subagent\'s request goes to the root\'s owner; deny steers the reason, and a second answer is already_answered', async (t) => {
+  const { client, sessions, approvals, events, note, request, opened } = wired(t)
+  await sessions.start({ owner: 'a-2', task: 'Use a subagent', cwd: '/work/repo' })
+  const spawned = { type: 'subAgentActivity', id: 'k1', kind: 'started', agentThreadId: 'sub-1', agentPath: '/root/fetcher', model: 'm', reasoningEffort: 'low' }
+  await note('item/started', { threadId: 'thr-1', turnId: 'turn-1', item: spawned })
+  const answered = request('sub-1')
+  await opened(1)
+  const [open] = approvals.forOwner('a-2')
+  assert.deepEqual([open?.session_id, open?.thread_id, open?.from_subagent, open?.owner], ['cx-1', 'sub-1', 'fetcher', 'a-2'])
+  assert.deepEqual([approvals.transfer('a-2', 'a-1'), approvals.forOwner('a-2'), approvals.deliver('a-1').map((a) => a.approval_id)], [['ap-1'], [], ['ap-1']])
+  assert.deepEqual(approvals.deliver('a-1'), []) // delivered once
+  assert.equal((await approvals.answer('ap-1', as('deny', 'The plan keeps the network off.'))).applied, 'decline')
+  assert.deepEqual((await answered).answer.result, { decision: 'decline' })
+  const { messages } = await client.request<{ messages: { method?: string; params?: { input?: { text: string }[] } }[] }>('fake/received')
+  assert.deepEqual(messages.filter((m) => m.method === 'turn/steer').map((m) => m.params?.input?.[0]?.text), ['Denied: The plan keeps the network off.'])
+  await assert.rejects(approvals.answer('ap-1', as('approve')), code('already_answered'))
+
+  // Codex withdrawing a request, or its app-server exiting, makes a later answer gone.
+  for (const _ of [1, 2]) request('thr-1').catch(() => {}) // never answered: they end with the fake
+  await opened(2)
+  await note('serverRequest/resolved', { threadId: 'thr-1', requestId: 'srv-2' })
+  approvals.lostAll('app-server 7 exited (code 1)')
+  for (const id of ['ap-2', 'ap-3']) await assert.rejects(approvals.answer(id, as('deny')), code('gone'))
+  const closed = events.filter((event) => event.type === 'approval.closed').map((event) => [event.approval_id, event.how])
+  assert.deepEqual(closed, [['ap-1', 'answered'], ['ap-2', 'resolved'], ['ap-3', 'gone']])
+})
+
+// Run c's approval came from the root thread; run e's from a Codex subagent's own thread (plan 4.5 row 12).
+test('replays of live runs c and e build their Approvals, and deny gives the decline Codex took', async () => {
+  type Line = { kind: string; method?: string; params?: unknown; result?: unknown; id?: number }
+  for (const [run, from, end] of [['c-network-declined', null, 'completed'], ['e-subagent-approval', 'head_request', 'interrupted']] as const) {
+    // Compiled, this file is bridge/dist/test/approvals.spec.js; the fixtures stay in bridge/test.
+    const lines = readFileSync(new URL(`../../test/fixtures/live-${run}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map((text) => JSON.parse(text) as Line)
+    const reply = (method: string) => lines.find((line) => line.kind === 'reply' && line.method === method)?.result
+    const [sent, steers]: [unknown[][], string[]] = [[], []]
+    const sessions = createSessions({ request: async <T>(method: string) => reply(method) as T, respondError: () => {} }, {
+      emit: () => {}, onServerRequest: (request, id) => void approvals.open(request, id),
+    })
+    const approvals = createApprovals({
+      respond: (id, result) => void sent.push([id, result]), respondError: () => {}, emit: () => {},
+      session: sessions.report, steer: async (_id, text) => void steers.push(text),
+    })
+    await sessions.start({ owner: 'main', task: 'Run curl', cwd: '/work/repo' })
+    for (const { kind, method, params, id } of lines) {
+      if (kind === 'notification') [approvals, sessions].map((to) => to.onNotification({ method, params } as Note))
+      if (kind !== 'server_request') continue
+      sessions.onServerRequest({ id, method, params } as ServerRequest)
+      const [approval] = approvals.forOwner('main')
+      const report = sessions.report('cx-1')
+      const thread = from === null ? report?.thread_id : report?.subagents[0]?.thread_id
+      assert.deepEqual([approval?.kind, approval?.from_subagent, approval?.thread_id === thread, approval?.command], ['command', from, true, "/bin/bash -lc 'curl -I https://example.com'"])
+      assert.deepEqual(approval?.decisions, ['approve', 'approve_for_session', 'deny', 'escalate'])
+      await approvals.answer('ap-1', as('deny', 'Network stays off.'))
+    }
+    const expected = lines.find((line) => line.kind === 'response')
+    assert.deepEqual([sent, steers], [[[expected?.id, expected?.result]], ['Denied: Network stays off.']])
+    assert.deepEqual([approvals.all(), sessions.report('cx-1')?.state], [[], end])
+  }
+})

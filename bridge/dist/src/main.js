@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createApprovals } from './approvals.js';
 import { createHttp, isLive } from './http.js';
 import { createLog, line } from './log.js';
 import { createClient, RpcError } from './rpc.js';
@@ -72,7 +73,16 @@ async function run() {
     const sessions = createSessions({
         request: (method, params, ms) => client?.request(method, params, ms) ?? Promise.reject(new RpcError('exited', `app-server not running, ${method} not sent`)),
         respondError: (id, code, text) => client?.respondError(id, code, text),
-    }, { emit: log.append, saveFinal: log.final });
+    }, { emit: log.append, saveFinal: log.final, onServerRequest: (request, sessionId) => void approvals.open(request, sessionId) });
+    // A denial's reason is steered into the session's running root turn. send writes the
+    // turn/steer request before its first await, which approvals.answer counts on.
+    const approvals = createApprovals({
+        respond: (id, result) => client?.respond(id, result),
+        respondError: (id, code, text) => client?.respondError(id, code, text),
+        emit: log.append,
+        session: (id) => sessions.report(id),
+        steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }),
+    });
     // Plan 13: Codex is unavailable when signed out or at a usage limit. A failed
     // limits read alone leaves it ready, with no usage figures.
     async function readAccount(c) {
@@ -91,7 +101,10 @@ async function run() {
     async function spawnCodex() {
         const next = createClient({
             argv, log: line,
-            onNotification: (n) => sessions.onNotification(n),
+            onNotification: (n) => {
+                approvals.onNotification(n);
+                sessions.onNotification(n);
+            },
             onServerRequest: (request) => sessions.onServerRequest(request),
             onExit: (info) => {
                 const why = `app-server ${next.pid} exited (${info.error ?? info.signal ?? `code ${info.code}`})`;
@@ -102,8 +115,10 @@ async function run() {
                 if (stopping)
                     return;
                 setCodex({ ...BLANK, state: 'unavailable', reason: 'app-server exited; the next /health or /sessions restarts it' });
-                if (serving)
-                    sessions.lost(why);
+                if (!serving)
+                    return;
+                sessions.lost(why);
+                approvals.lostAll(why);
             },
         });
         line(`app-server ${next.pid} started: ${argv.join(' ')}`);
@@ -154,7 +169,7 @@ async function run() {
         });
     }
     const server = createHttp({
-        version, log, sessions, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
+        version, log, sessions, approvals, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
     });
     await new Promise((resolve, reject) => server.once('error', reject).listen(socket, () => resolve(undefined)));
     for (const signal of ['SIGTERM', 'SIGINT'])

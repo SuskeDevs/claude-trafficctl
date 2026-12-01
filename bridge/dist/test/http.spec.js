@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,11 +23,9 @@ async function gone(pid, ms = 8000) {
         await sleep(50);
     return !alive(pid);
 }
-// A short folder under /tmp/claude-<uid>, since a socket path must stay under about 100 bytes.
+// A short folder in the OS temp folder, since a socket path must stay under about 100 bytes.
 function folder(t) {
-    const root = `/tmp/claude-${process.getuid?.() ?? 0}`;
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    const dir = mkdtempSync(join(root, 'cxs-'));
+    const dir = mkdtempSync(join(tmpdir(), 'csw-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
 }
@@ -127,6 +126,33 @@ test('an app-server exit ends the running turn for /wait, and the next send rest
     assert.ok(await gone(b.pid), 'the bridge exited');
     const second = pids()[1];
     assert.ok(second !== undefined && second > 0 && await gone(second), 'the second app-server exited');
+});
+test('an approval returns /wait at once, takes one answer from its owner, and goes in /status and /snapshot', async (t) => {
+    const b = launch(t);
+    await b.call('POST', '/agents', { agents: [{ id: 'a-1', parentId: null }, { id: 'a-2', parentId: 'a-1' }, { id: 'a-3', parentId: null }] });
+    await b.call('POST', '/sessions', { owner: 'a-2', task: 'ask:curl -I https://example.com', cwd: '/work/repo' });
+    const asked = await b.call('GET', '/wait?owner=a-2&timeout=5');
+    const [approval] = asked.approvals;
+    assert.deepEqual([asked.reason, asked.sessions[0].state, asked.approvals.length], ['approval', 'running', 1]);
+    assert.deepEqual([approval.approval_id, approval.kind, approval.command, approval.owner, approval.from_subagent], ['ap-1', 'command', 'curl -I https://example.com', 'a-2', null]);
+    assert.deepEqual(approval.decisions, ['approve', 'approve_for_session', 'deny', 'escalate']);
+    assert.ok(approval.delivered_at !== null);
+    assert.equal((await b.call('GET', '/wait?owner=a-2&timeout=0.3')).reason, 'timeout'); // handed out once only
+    assert.deepEqual([(await b.call('GET', '/status?owner=a-2')).approvals.length, (await b.call('GET', '/snapshot')).approvals[0].approval_id], [1, 'ap-1']);
+    const answer = { caller: 'a-3', decision: 'deny', reason: 'The plan keeps the network off.' };
+    assert.equal((await b.call('POST', '/approvals/ap-1/answer', answer)).error, 'not_owner');
+    assert.equal((await b.call('POST', '/approvals/ap-9/answer', answer)).status, 404);
+    assert.equal((await b.call('POST', '/approvals/ap-1/answer', { ...answer, caller: 'a-1', decision: 'maybe' })).error, 'bad_input');
+    const done = await b.call('POST', '/approvals/ap-1/answer', { ...answer, caller: 'a-1' });
+    assert.deepEqual([done.approval_id, done.applied, done.by], ['ap-1', 'decline', 'owner']);
+    const again = await b.call('POST', '/approvals/ap-1/answer', { ...answer, caller: 'main', decision: 'approve' });
+    assert.deepEqual([again.status, again.error], [409, 'already_answered']);
+    const ended = await b.call('GET', '/wait?owner=a-2&timeout=5');
+    assert.deepEqual([ended.reason, ended.sessions[0].final_message, ended.approvals], ['completed', '{"decision":"decline"}', []]);
+    const closed = b.file('cx-1', 'events.jsonl').split('\n').filter((text) => text.includes('"approval.closed"')).map((text) => JSON.parse(text).how);
+    assert.deepEqual(closed, ['answered']);
+    assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true });
+    assert.ok(await gone(b.pid), 'the bridge exited');
 });
 test('with no /events poll, the orphan timer interrupts running turns and the bridge exits', async (t) => {
     const b = launch(t, { CODEX_SWARM_ORPHAN_MS: '600' });
