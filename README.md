@@ -27,6 +27,13 @@ claude plugin test .      # runs hooks/*.test.ts(x) against the engine
 - Bridge tests end in `.spec.ts`, because `claude plugin test` runs every `*.test.ts` in the folder.
 - `pnpm check` needs Claude Code's plugin type declarations in `.claude-plugin/types/`. An interactive session that loads this folder with `--plugin-dir` lays them there. Until one has, `pnpm check` copies in the newest declarations file the plugin-authoring skill wrote under `/tmp/claude-<uid>/bundled-skills/`.
 
+## Extending: Claude skills and memories for Codex
+
+Claude subagents in the swarm already see everything the main session does: your memory index, CLAUDE.md, every skill (including ones you add later) and all tools. Codex sessions do not. Codex reads `AGENTS.md` (and, through codex-swarm, a repo's `CLAUDE.md`), loads skills from `.agents/skills` in the repo and `~/.agents/skills`, and keeps its own memories, which are off. For now the brief carries what a Codex session needs. When more should reach Codex without being put in each brief, extend it this way, in files rather than plugin code:
+
+- **Skills.** Link the chosen Claude skill's folder into the folder Codex reads: `~/.agents/skills/<name>` for every project, or the repo's `.agents/skills/<name>` for one. For example `ln -s ~/.claude/skills/<name> ~/.agents/skills/<name>`. Both tools use the same `SKILL.md` format, so one folder serves both. Share chosen skills only: each shared skill's description sits in every Codex session's context. Not checked yet: that Codex follows a symlinked skill folder.
+- **Memories.** Point Codex at Claude's memory instead of copying it. A line in `~/.codex/AGENTS.md` (every project) or the repo's `AGENTS.md` names the memory index, `~/.claude/projects/<project>/memory/MEMORY.md`, and says to read the entries that bear on the task. One memory store stays the source; Codex's own memories stay off so the two cannot drift apart.
+
 ## Install
 
 Not working yet: it is checked in the last build slice.
