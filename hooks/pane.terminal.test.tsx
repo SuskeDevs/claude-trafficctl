@@ -42,7 +42,8 @@ test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotk
   await swarmOf($, on)
   let ui = await mount($)
   expect((await ui.find({ type: 'Text', text: /^Swarm/ }))?.text).toBe('Swarm  3 working · 1 approval · 0 done')
-  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 42, rows: 16 })
+  // Two leaves of 30-column boxes and a gap: the widest boxes fit in 80 columns.
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 62, rows: 16 })
   expect(await ui.find({ type: 'Text', text: /└─/ })).toBeUndefined()
   const buttons = await ui.findAll({ type: 'Button' })
   expect(buttons.slice(0, 4).map((b) => [b.key, b.props.hotkey])).toEqual([['main', '1'], ['a:a1', '2'], ['c:t-root', '3'], ['c:t-sub', '4']])
@@ -62,7 +63,7 @@ test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotk
 })
 
 test('pressing a node shows its read-only detail: a transcript button for a Claude agent, the resume line for Codex', async ($, on) => {
-  const { views } = await swarmOf($, on)
+  const { b, views } = await swarmOf($, on)
   const ui = await mount($)
   expect((await ui.find({ type: 'Text', text: /Main session/ }))?.text).toBe('main · Main session · idle')
 
@@ -73,6 +74,7 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(await text(/^Last message/)).toBe('Last message Refactored the token check.')
   expect(await text(/^Approval/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
   expect(await text(/^Owner/)).toBe('Owner        main')
+  expect(await text(/^Model/)).toBe('Model        gpt-x low')
   expect(await ui.find({ type: 'Button', key: 'transcript' })).toBeUndefined()
 
   await ui.press({ key: 'a:a1' })
@@ -82,6 +84,16 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(views).toEqual([{ agentId: 'a1' }])
   // Nothing in the pane answers an approval or sends to an agent.
   expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['transcript'])
+  expect(await ui.find({ type: 'Text', text: /^Task/ })).toBeUndefined() // the label is the task already
+
+  // A named agent: the name on its box and in the list, the task in full in the detail.
+  await $.agent.spawn({
+    tool_use_id: 't2', prompt: 'p', name: 'planner', description: 'Plan two Codex workstreams and review them', subagentType: 'general-purpose', provider: CORE,
+    parentModel: 'm', background: false, fork: false,
+  })
+  await b.clock.advance(500)
+  await ui.press({ key: 'a:a2' })
+  expect([await text(/Claude subagent ·/), await text(/^Task/)]).toEqual(['planner · Claude subagent · working', 'Task         Plan two Codex workstreams and review them'])
   await ui.unmount()
 })
 
@@ -93,8 +105,19 @@ test('the pane opens by itself once, as the first agent starts; /swarm opens it 
   expect(opens).toHaveLength(1)
   expect(opens[0]).toMatchObject({ id: 'swarm', rows: 14, columns: 64 })
   expect(opens[0]!.focus).toBeUndefined()
+  // Typed in a terminal 160 columns wide, the dock asks for room for the widest boxes.
   expect(await swarm($, '')).toBe('Opened the Swarm pane.')
-  expect(opens[1]).toMatchObject({ id: 'swarm', focus: true })
+  expect(opens[1]).toMatchObject({ id: 'swarm', focus: true, columns: 96 })
+})
+
+test('opened unasked on a terminal 160 columns or wider, the dock asks for 96 columns', async ($, on) => {
+  on('tool.call', { tool: 'Agent' }, () => ({ result: 'done' }))
+  const { opens } = await swarmOf($, on)
+  const band = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 195, scroll: { offset: 0, bodyRows: 4 }, view: {} }
+  const ui = await $.ui.mount({ plugin: 'codex-swarm', surface: 'terminal', component: 'AbovePrompt', props: band, viewport: { columns: 200, rows: 50, isFullscreen: true } })
+  await $.tool.call({ tool: 'Agent', description: 'one', prompt: 'p', subagent_type: 'general-purpose' })
+  expect(opens.map((o) => o.columns)).toEqual([96])
+  await ui.unmount()
 })
 
 test('/swarm stop interrupts the running Codex sessions only, as main', async ($, on) => {

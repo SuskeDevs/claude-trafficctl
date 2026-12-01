@@ -1,8 +1,10 @@
 // The swarm graph of plan 10: the main session, its Claude and workflow agents,
 // and the Codex sessions and their subagents, as one Shaped $.state value. The
 // reducers are pure. The wiring feeds them from the agent and turn hooks, a poll
-// of $.agent.list() every 2 s while a Claude agent runs, and the bridge's events
-// and snapshots, and writes the graph at most twice a second. Finished nodes stay
+// of $.agent.list() while a Claude agent runs, and the bridge's events and
+// snapshots. While the pane or the band is shown, the poll runs every 500 ms and
+// the graph is written at most every 200 ms; otherwise every 2 s and 500 ms. A
+// change that leaves the graph as it was writes nothing. Finished nodes stay
 // until the session ends.
 
 import { atom, read, update } from 'claude-code'
@@ -21,8 +23,10 @@ type Report = {
 const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
 export const EMPTY_GRAPH: Graph = { nodes: [MAIN], codex: 'unused', seq: 0, approvals: [] }
 const graph = atom({ plugin: 'codex-swarm', key: 'graph' } as const, EMPTY_GRAPH, { shape: 'graph-1' })
-const WRITE_MS = 500
-const POLL_MS = 2000
+const WRITE_MS = { shown: 200, hidden: 500 }
+const POLL_MS = { shown: 500, hidden: 2000 }
+/** The Swarm pane's id: pane.tsx opens it, and the poll asks whether it is shown. */
+export const PANE = 'swarm'
 
 // The status mapping of plan 10.
 const CLAUDE: Record<string, NodeStatus> = {
@@ -44,6 +48,7 @@ const has = (g: Graph, id: string): boolean => g.nodes.some((n) => n.id === id)
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
 const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
 const parentOf = (g: Graph, agentId: string | undefined): string => (agentId !== undefined && has(g, agentNode(agentId)) ? agentNode(agentId) : 'main')
+const level = (effort: string | number | undefined): string | undefined => (effort === undefined ? undefined : String(effort))
 
 /**
  * The graph with one node changed, or added when `kind` comes with the fields.
@@ -88,18 +93,24 @@ export function reduceAgentSpawn(
   g: Graph, e: Pick<AgentSpawnInput, 'parentAgentId' | 'description' | 'subagentType' | 'name' | 'workflow' | 'cwd'> & { agentId: string; model?: string }, now: number,
 ): Graph {
   const kind = e.workflow === undefined ? 'claude' : 'workflow'
-  const fields: Partial<GraphNode> = { kind, parentId: parentOf(g, e.parentAgentId), label: e.name ?? e.description, role: e.subagentType, status: 'working' }
+  const fields: Partial<GraphNode> = {
+    kind, parentId: parentOf(g, e.parentAgentId), label: e.name ?? e.description, task: e.description, role: e.subagentType, status: 'working',
+  }
   return settle(put(g, agentNode(e.agentId), { ...fields, model: e.model, cwd: e.cwd }, now))
 }
 
-/** Status, tokens, model and effort of each listed agent. A workflow's agents are never listed. */
+/**
+ * Status, tokens, model and effort of each listed agent; an agent on the session's
+ * effort has none set, so the effort its last request carried. A workflow's agents
+ * are never listed. The same graph comes back when the list changes nothing.
+ */
 export function reduceAgentList(g: Graph, list: readonly AgentInfo[], now: number): Graph {
   let next = g
   for (const a of list) {
     const id = agentNode(a.id)
     next = put(next, id, {
-      kind: 'claude', parentId: parentOf(next, a.parentId), label: a.name ?? a.description, role: a.type, status: CLAUDE[a.status] ?? 'working',
-      model: a.model, effort: a.effort === undefined ? undefined : String(a.effort), tokens: a.tokenCount, contextWindow: a.contextWindowSize,
+      kind: 'claude', parentId: parentOf(next, a.parentId), label: a.name ?? a.description, task: a.description, role: a.type,
+      status: CLAUDE[a.status] ?? 'working', model: a.model, effort: level(a.effort ?? a.lastRequest?.effort), tokens: a.tokenCount, contextWindow: a.contextWindowSize,
       cwd: a.cwd, activity: a.label === a.description ? undefined : a.label.split('\n')[0], startedAt: has(next, id) ? undefined : a.startTime,
     }, now)
   }
@@ -228,8 +239,21 @@ let writeAt = 0 // the earliest time the next write may go
 let writing = false // a write is scheduled
 let polling = false
 let epoch = 0 // raised by each reset: an agent-list poll scheduled before it does nothing
+let bandShown = false
 
 const claudeRunning = (g: Graph | undefined): boolean => g?.nodes.some((n) => n.kind === 'claude' && !isFinished(n.status)) === true
+
+/** From the band's hook: whether its last drawing showed the swarm. */
+export function noteBand(isShown: boolean): void {
+  bandShown = isShown
+}
+
+/** Whether the person can see the graph now: the band shows it, or the pane is drawn and in front. */
+async function isSeen($: EngineInterface): Promise<boolean> {
+  if (bandShown) return true
+  const panes = await $.ui.panes().catch(() => [])
+  return panes.some((p) => p.id === PANE && p.isShown && p.isPlaced)
+}
 
 /** Applies one reducer to the working copy, schedules the write, and starts the agent-list poll when a Claude agent runs. */
 async function change($: EngineInterface, reduce: (g: Graph, now: number) => Graph): Promise<void> {
@@ -240,7 +264,7 @@ async function change($: EngineInterface, reduce: (g: Graph, now: number) => Gra
     const next = reduce(current ?? EMPTY_GRAPH, now)
     if (!polling && claudeRunning(next)) {
       polling = true
-      schedulePoll($)
+      await schedulePoll($)
     }
     if (next === current) return
     current = next
@@ -253,15 +277,16 @@ async function change($: EngineInterface, reduce: (g: Graph, now: number) => Gra
 }
 
 async function flush($: EngineInterface): Promise<void> {
-  writeAt = (await $.clock.now()) + WRITE_MS
+  writeAt = (await $.clock.now()) + ((await isSeen($)) ? WRITE_MS.shown : WRITE_MS.hidden)
   writing = false
   const g = current
   if (g !== undefined) await update($, graph, () => g).catch((err: unknown) => $.ui.log(`writing the swarm graph failed: ${String(err)}`, { to: 'debug' }))
 }
 
-function schedulePoll($: EngineInterface): void {
+async function schedulePoll($: EngineInterface): Promise<void> {
   const mine = epoch
-  $.clock.after(POLL_MS, () => void poll($, mine))
+  const ms = (await isSeen($)) ? POLL_MS.shown : POLL_MS.hidden
+  $.clock.after(ms, () => void poll($, mine))
 }
 
 /** One read of the agent list; dropped, and not scheduled again, once a reset came after it was scheduled. */
@@ -276,7 +301,7 @@ async function poll($: EngineInterface, mine: number): Promise<void> {
   }
   if (mine !== epoch) return
   polling = claudeRunning(current)
-  if (polling) schedulePoll($)
+  if (polling) await schedulePoll($)
 }
 
 /** The graph as last written, for the band and the pane. */
@@ -327,5 +352,10 @@ export function addGraphHooks(on: On): void {
   on('turn.complete', async ($, e, next) => {
     await change($, (g, now) => reduceTurnComplete(g, e, now))
     return next(e)
+  })
+  // Main's own model and effort, as each of its model requests carries them.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) await change($, (g, now) => put(g, 'main', { model: e.model, effort: level(e.effort) }, now))
+    return yield* next(e)
   })
 }

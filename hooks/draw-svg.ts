@@ -7,12 +7,15 @@
 // shades. Pure: no `$` and no state.
 
 import type { GraphNode, NodeKind, NodeStatus } from '../types'
+import { fitWords, modelName, runOf } from './draw-text'
 import type { Box, Edge, Layout, LayoutOptions } from './layout'
 
 /** Pixels per layout cell. */
 export const SVG_CELL = { w: 8, h: 18 } as const
 /** Layout sizes for the drawing: 152 by 54 pixel boxes, as in the mockup. */
 export const SVG_LAYOUT: Readonly<LayoutOptions> = { boxWidth: 19, boxHeight: 3, gapX: 2, gapY: 2 }
+/** The widest boxes, 224 pixels, taken when the tree still fits the pane. */
+export const SVG_WIDEST = 28
 /** The most an Svg's source may hold (SvgProps). */
 export const SVG_MAX = 131_072
 
@@ -87,7 +90,7 @@ const tokens = (n: number): string => (n >= 1000 ? `${Math.round(n / 1000)}k tok
 
 /** The second line: what runs it, and a failure or a stop said in words. */
 function metaOf(n: GraphNode): string {
-  const bits = n.kind === 'codex-sub' ? [n.role ?? 'subagent', n.model] : [n.model, n.effort]
+  const bits = n.kind === 'codex-sub' ? [n.role ?? 'subagent', n.model === undefined ? undefined : modelName(n.model)] : [runOf(n.model, n.effort)]
   const ended = n.status === 'failed' || n.status === 'stopped' ? statusWord(n.status) : undefined
   return [ended, ...bits].filter((b): b is string => b !== undefined && b !== '').join(' · ') || KIND[n.kind]
 }
@@ -128,8 +131,8 @@ function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: 
   const y = lean ? r.h / 2 + 5 : 21
   const classes = ['node', `k-${kind}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
   // 8.5 px a character for the bold label keeps a wide label clear of the status dot.
-  const label = cut(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 8.5)))
-  const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 13}">${escapeXml(cut(metaOf(n), Math.max(4, Math.floor((r.w - 20) / 6.7))))}</text>`
+  const label = fitWords(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 8.5)))
+  const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 13}">${escapeXml(fitWords(metaOf(n), Math.max(4, Math.floor((r.w - 20) / 6.7))))}</text>`
   const badge = n.approvals > 0
     ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="9"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
   return `<g class="${classes.filter((c) => c !== '').join(' ')}" transform="translate(${r.x} ${r.y})"><title>${escapeXml(titleOf(n, lean))}</title>` +

@@ -27,6 +27,8 @@ export type GraphNode = {
   kind: NodeKind
   /** The agent's name or description; the Codex session's name or the subagent's nickname. */
   label: string
+  /** A Claude agent's task: the Agent call's description in full. */
+  task?: string
   /** The subagent type, or the Codex agent role. */
   role?: string
   status: NodeStatus
@@ -47,7 +49,7 @@ export type GraphNode = {
   approvals: number
 }
 
-/** The swarm graph, written at most twice a second. Finished nodes stay until the session ends. */
+/** The swarm graph, written at most every 200 ms while shown, twice a second otherwise. Finished nodes stay until the session ends. */
 export type Graph = {
   nodes: GraphNode[]
   codex: 'ready' | 'unavailable' | 'unused'

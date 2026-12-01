@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
-import { escapeXml, iconPaths, SVG_LAYOUT, SVG_MAX, svgAlt, svgSource } from './draw-svg'
+import { escapeXml, iconPaths, SVG_LAYOUT, SVG_MAX, SVG_WIDEST, svgAlt, svgSource } from './draw-svg'
 import type { Flow, Icons } from './draw-svg'
-import { layout } from './layout'
+import { layout, roomyLayout } from './layout'
 
 /** A small XML check, as no parser is at hand here: tags nest and close, one root, attributes quoted once each, no bare & or <. */
 function xmlProblem(src: string): string | undefined {
@@ -90,6 +90,13 @@ test('kinds and states: Codex subagents dashed, working dots and edges move, fin
   ])
   expect([count(src, 'class="ring"'), count(src, 'class="edge k-claude live"'), count(src, 'class="edge k-codex live"')]).toEqual([1, 1, 2])
   expect(src).toContain('<text class="meta" x="12" y="37">failed · worker</text>')
+})
+
+test('boxes widen from 19 to 28 cells while the tree fits; the label is cut after a word and the model is in words', () => {
+  const width = (columns: number) => roomyLayout(MOCKUP, columns, SVG_LAYOUT, SVG_WIDEST).boxes[0]!.w
+  expect([width(200), width(90), width(40)]).toEqual([28, 21, 19])
+  const named = [node('main', undefined, 'main', 'working', { label: 'Plan two Codex workstreams', model: 'claude-fable-5-2' })]
+  expect(draw(named)).toContain('>Plan two…</text><text class="meta" x="12" y="37">Fable 5.2 high</text>')
 })
 
 test('a hand-off dot travels its edge, backwards when it goes up; one with no edge between its ends is left out', () => {

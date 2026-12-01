@@ -24,5 +24,5 @@ test('register runs with the default settings and adds the bridge, tool, agent, 
   register(on, { approvalSeconds: 120, maxRunningSessions: 4, minFreeGb: 5 })
 
   expect(added).toEqual(['session.start', 'session.end', ...Array(4).fill('tool.run'), 'tool.call', 'tool.call', 'tool.offer', 'agent.spawn', 'agent.report', 'command.run',
-    'turn.start', 'turn.complete', 'ui.render', 'ui.render', 'tool.call', 'ui.render'])
+    'turn.start', 'turn.complete', 'turn.step', 'ui.render', 'tool.call', 'ui.render', 'ui.render'])
 })

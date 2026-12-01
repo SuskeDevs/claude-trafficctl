@@ -33,8 +33,41 @@ export const glyphOf = (n: GraphNode): string =>
 /** Text on one line: runs of white space, line breaks too, become one space. */
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
-/** A node's second line: its model and effort, else its role. */
-export const metaOf = (n: GraphNode): string => oneLine([n.model, n.effort].filter(Boolean).join(' ') || n.role || '')
+// A Claude model id: family then version (claude-opus-5-5) or version then family (claude-3-5-sonnet), and an optional date.
+const CLAUDE_ID = /^claude-(?:([a-z]+)-(\d{1,2}(?:-\d{1,2})*)|(\d{1,2}(?:-\d{1,2})*)-([a-z]+))(?:-\d{8})?$/
+
+/** A model id in words: `claude-fable-5-2` is "Fable 5.2". Any other id, every `gpt-*` one too, stays as it is. */
+export function modelName(id: string): string {
+  const m = CLAUDE_ID.exec(id)
+  const family = m?.[1] ?? m?.[4]
+  const version = m?.[2] ?? m?.[3]
+  return family === undefined || version === undefined ? id : `${family[0]!.toUpperCase()}${family.slice(1)} ${version.replace(/-/g, '.')}`
+}
+
+/** A model in words and its effort: "Fable 5.2 high", "gpt-6.2-sol low"; empty when neither is known. */
+export const runOf = (model: string | undefined, effort: string | undefined): string =>
+  oneLine(`${model === undefined ? '' : modelName(model)} ${effort ?? ''}`)
+
+/**
+ * Text cut to `max` characters after its last whole word that fits, with an
+ * ellipsis; cut inside a word only when the first word alone is too long.
+ */
+export function fitWords(text: string, max: number): string {
+  const chars = [...oneLine(text)]
+  if (chars.length <= max) return chars.join('')
+  // A word ends before a space, or before punctuation that a space follows.
+  const ends = (i: number): boolean => chars[i] === ' ' || (/[,;:.!?]/.test(chars[i] ?? '') && (chars[i + 1] ?? ' ') === ' ')
+  let cut = Math.max(0, max - 1) // one character for the ellipsis
+  while (cut > 0 && !ends(cut)) cut -= 1
+  const words = chars.slice(0, cut).join('').replace(/[\s,;:.!?-]+$/, '')
+  return `${words === '' ? chars.slice(0, Math.max(0, max - 1)).join('') : words}…`
+}
+
+/** A node's model and effort in words, else its role. */
+export const metaOf = (n: GraphNode): string => runOf(n.model, n.effort) || oneLine(n.role ?? '')
+
+/** A box's second line: metaOf, and on main's box "this session" until main's first model request names its model. */
+export const secondLine = (n: GraphNode): string => metaOf(n) || (n.kind === 'main' ? 'this session' : '')
 
 /** The graph as the layout orders it (pre-order, main first), each node with its depth and the branch lines before it. */
 export function treeRows(nodes: readonly GraphNode[]): { node: GraphNode; depth: number; prefix: string }[] {

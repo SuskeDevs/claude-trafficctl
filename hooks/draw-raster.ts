@@ -1,17 +1,19 @@
 // The swarm graph as Raster cells for the terminal pane (plan 11.4). Each node
 // is a box of box-drawing characters in its kind's colour, the selected one with
-// a double border. The first inner row holds a kind glyph (✻ Claude, ✾ for GPT
-// on Codex nodes), a status glyph and the label; the second, model and effort,
-// dim. Edges are drawn with │ ─ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼. Text and background stay the
-// terminal's own (0x01000000); the kind colours are mid-tones that read on light
-// and dark. Pure.
+// a double border, 20 to 30 cells wide as the pane allows. The first inner row
+// holds a kind glyph (✻ Claude, ✾ for GPT on Codex nodes), a status glyph and the
+// label cut at a word; the second, model and effort in words, dim. Edges are
+// drawn with │ ─ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼. Text and background stay the terminal's own
+// (0x01000000); the kind colours are mid-tones that read on light and dark. Pure.
 
 import type { GraphNode } from '../types'
 import type { Layout } from './layout'
-import { glyphOf, kindGlyph, metaOf, oneLine } from './draw-text'
+import { fitWords, glyphOf, kindGlyph, oneLine, secondLine } from './draw-text'
 
-/** The layout options the boxes are drawn for: two glyphs and a 13-cell label on the first row. */
+/** The narrowest boxes: two glyphs and a 13-cell label on the first row. */
 export const RASTER_BOX = { boxWidth: 20 } as const
+/** The widest boxes, a 23-cell label, taken when the tree still fits the pane. */
+export const RASTER_WIDEST = 30
 export const DEFAULT = 0x01000000
 export const COLOURS = { claude: 0xd77757, codex: 0x8491f8, amber: 0xca9612, green: 0x3d9a4f, red: 0xd9534f, dim: 0x808080 } as const
 const MAX_COLUMNS = 512
@@ -109,9 +111,9 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
     if (b.h >= 3) {
       put(b.x + 2, b.y + 1, kindGlyph(n), kindColour(n))
       put(b.x + 4, b.y + 1, glyphOf(n), glyphColour(n))
-      write(b.x + 6, b.y + 1, n.label, b.w - 7, finished(n) ? COLOURS.dim : DEFAULT)
+      write(b.x + 6, b.y + 1, fitWords(n.label, b.w - 7), b.w - 7, finished(n) ? COLOURS.dim : DEFAULT)
     }
-    if (b.h >= 4) write(b.x + 2, b.y + 2, metaOf(n), b.w - 3, COLOURS.dim)
+    if (b.h >= 4) write(b.x + 2, b.y + 2, fitWords(secondLine(n), b.w - 3), b.w - 3, COLOURS.dim)
   }
 
   // Each edge marks the directions it leaves each cell by; the glyph comes from what meets there.

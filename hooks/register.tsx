@@ -45,6 +45,7 @@ export const register: Register = (on, options) => {
   addAgentHooks(on)
   addCommandHooks(on)
   addGraphHooks(on)
-  addBandHook(on)
+  // The pane's band-row hook only notes the terminal's size and passes on, so it goes before the band's, which answers without passing on.
   addPaneHooks(on)
+  addBandHook(on)
 }

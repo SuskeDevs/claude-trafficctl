@@ -39,7 +39,8 @@ test('desktop, VS Code and mobile draw an Svg with a group and an icon per node,
     expect(src).toContain('viewBox="0 0 24 24"><path d="M2 2h20v20z" fill-rule="evenodd"/></svg>')
     expect(src).not.toMatch(/<script|onload|onclick|style="|claudecode\.svg|openai\.svg/)
     // The list keeps the terminal's glyphs, since a Button holds only strings and Text.
-    expect((await ui.findAll({ type: 'Button' })).map((b) => b.text)).toEqual(['✻ ◦ main idle', '  ✻ ● auth manager working', '  ✾ ! auth-refactor working', '    ✾ ○ mapper queued'])
+    expect((await ui.findAll({ type: 'Button' })).map((b) => b.text))
+      .toEqual(['✻ ◦ main idle', '  ✻ ● auth manager working · m', '  ✾ ! auth-refactor working · gpt-x low', '    ✾ ○ mapper queued · gpt-x'])
     await ui.unmount()
   }
 })
@@ -49,7 +50,7 @@ test('the widget seat draws the glance, with the kind glyphs and no drawing', as
   const ui = await mount($, 'desktop', WIDGET)
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
   const rows = (await ui.findAll({ type: 'Text', text: /./ })).filter((t) => t.props.wrap === 'truncate-end').map((t) => t.text)
-  expect(rows).toEqual(['Swarm  3 running, 0 done', '✻ ● auth manager working', '✾ ● auth-refactor working', '✾ ● mapper queued', '1 approval waiting: auth-refactor'])
+  expect(rows).toEqual(['Swarm  3 running, 0 done', '✻ ● auth manager working · m', '✾ ● auth-refactor working · gpt-x low', '✾ ● mapper queued · gpt-x', '1 approval waiting: auth-refactor'])
   await ui.unmount()
 })
 

@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
-import { COLOURS, DEFAULT, RASTER_BOX, rasterCells } from './draw-raster'
-import { textTree } from './draw-text'
-import { layout } from './layout'
+import { COLOURS, DEFAULT, RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
+import { fitWords, modelName, runOf, textTree } from './draw-text'
+import { roomyLayout } from './layout'
 
 const node = (id: string, kind: GraphNode['kind'], status: GraphNode['status'], extra: Partial<GraphNode> = {}): GraphNode =>
   ({ id, kind, status, label: id, startedAt: 0, approvals: 0, ...extra })
@@ -25,8 +25,8 @@ function decode(cells: string): [number, number, number][] {
   for (let i = 0; i < bytes.length; i += 4) words.push((bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24)) >>> 0)
   return Array.from({ length: words.length / 3 }, (_, i) => [words[3 * i]!, words[3 * i + 1]!, words[3 * i + 2]!])
 }
-function grid(nodes: GraphNode[], maxColumns: number, selected?: string) {
-  const l = layout(nodes, maxColumns, RASTER_BOX)
+function grid(nodes: GraphNode[], maxColumns: number, selected?: string, widest: number = RASTER_BOX.boxWidth) {
+  const l = roomyLayout(nodes, maxColumns, RASTER_BOX, widest)
   const r = rasterCells(l, nodes, selected)
   const cells = decode(r.cells)
   const at = (x: number, y: number) => cells[y * r.columns + x]!
@@ -79,4 +79,35 @@ test('every code point is one cell wide and in the BMP, whatever the labels hold
   const b = l.boxes.find((x) => x.id === 'a:x')!
   expect([...Array(13)].map((_, i) => ch(b.x + 6 + i, b.y + 1)).join('')).toBe('Ñandú ? e? ?…')
   expect(textTree(NODES)).toEqual(['✻ ● main', '├─ ✻ ● auth manager  opus high', '└─ ✾ ! auth-refactor  gpt-x low', '   └─ ✾ ✓ mapper  explorer'])
+})
+
+test('model ids in words with the effort after: each family, a dated or older id; unknown and GPT ids as they are', () => {
+  expect(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-3-5-sonnet-20241022'].map(modelName))
+    .toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Haiku 4.5', 'Sonnet 3.5'])
+  expect(['gpt-6.2-sol', 'gpt-5-codex', 'opus', 'claude-next', 'm'].map(modelName)).toEqual(['gpt-6.2-sol', 'gpt-5-codex', 'opus', 'claude-next', 'm'])
+  expect([runOf('claude-fable-5-2', 'high'), runOf('gpt-6.2-sol', 'low'), runOf('claude-opus-5-5', undefined), runOf(undefined, 'max'), runOf(undefined, undefined)])
+    .toEqual(['Fable 5.2 high', 'gpt-6.2-sol low', 'Opus 5.5', 'max', ''])
+})
+
+test('a long task is cut after a whole word, inside one only when the first word is too long', () => {
+  const task = 'Plan two Codex workstreams'
+  expect([fitWords(task, 13), fitWords(task, 23), fitWords(task, 26), fitWords('Workstream A: rate limiter', 13), fitWords('Supercalifragilistic', 13)])
+    .toEqual(['Plan two…', 'Plan two Codex…', task, 'Workstream A…', 'Supercalifra…'])
+})
+
+// Three leaves: the tree is 3 boxes and 2 gaps wide.
+const THREE = [...NODES, node('a:a2', 'claude', 'working', { parentId: 'main', label: 'Plan two Codex workstreams', model: 'claude-fable-5-2', effort: 'high' })]
+const row = (g: ReturnType<typeof grid>, id: string, dy: number) => {
+  const b = g.l.boxes.find((x) => x.id === id)!
+  return [...Array(b.w - 3)].map((_, i) => g.ch(b.x + 2 + i, b.y + dy)).join('').trim()
+}
+
+test('boxes widen with the pane from 20 to 30 columns while the tree fits, and the label and second line use the room', () => {
+  const mode = (columns: number) => { const { l } = grid(THREE, columns, undefined, RASTER_WIDEST); return [l.mode, l.boxes[0]!.w, l.columns] }
+  expect([64, 80, 96, 30].map(mode)).toEqual([['tree', 20, 64], ['tree', 25, 79], ['tree', 30, 94], ['indented', 20, 28]])
+  const [narrow, wide] = [grid(THREE, 64, undefined, RASTER_WIDEST), grid(THREE, 96, undefined, RASTER_WIDEST)]
+  expect([row(narrow, 'a:a2', 1), row(wide, 'a:a2', 1), row(narrow, 'a:a2', 2)]).toEqual(['✻ ● Plan two…', '✻ ● Plan two Codex…', 'Fable 5.2 high'])
+  // Main's second line: "this session" until its first model request names the model.
+  expect([row(narrow, 'main', 2), row(grid([node('main', 'main', 'working', { model: 'claude-opus-5-5', effort: 'xhigh' })], 64), 'main', 2)])
+    .toEqual(['this session', 'Opus 5.5 xhigh'])
 })

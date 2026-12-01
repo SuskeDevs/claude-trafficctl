@@ -62,6 +62,18 @@ export function layout(nodes: readonly LayoutNode[], maxColumns: number, options
   return tree.columns <= maxColumns ? tree : placeIndented(shape, sizes)
 }
 
+/**
+ * The tree with the widest boxes, from `widest` columns down to the options'
+ * `boxWidth`, that fits in `maxColumns`; else `layout` with the options as given.
+ */
+export function roomyLayout(nodes: readonly LayoutNode[], maxColumns: number, options: LayoutOptions, widest: number): Layout {
+  for (let w = Math.floor(widest); w > (options.boxWidth ?? LAYOUT_DEFAULTS.boxWidth); w--) {
+    const l = layout(nodes, maxColumns, { ...options, boxWidth: w })
+    if (l.mode === 'tree') return l
+  }
+  return layout(nodes, maxColumns, options)
+}
+
 /** Whole numbers with the least each drawing needs; a missing or odd value takes the default. */
 function normalise(o: LayoutOptions): Sizes {
   const whole = (v: number | undefined, fallback: number, least: number): number =>

@@ -180,3 +180,67 @@ test('after /clear, an agent-list poll scheduled before it adds nothing back to 
   await b.clock.advance(2500)
   expect([reads, writes.at(-1)?.nodes.map((n) => n.id)]).toEqual([1, ['main', 'a:a2']])
 })
+
+test('a Claude agent is labelled by its name, else its task, which stays whole; on the session effort it shows its last request\'s', () => {
+  let g = reduceAgentSpawn(EMPTY_GRAPH, spawned('a1', undefined, { name: 'planner', description: 'Plan two Codex workstreams' }), T)
+  g = reduceAgentSpawn(g, spawned('a2', undefined, { description: 'Workstream A: rate limiter' }), T)
+  expect([node(g, 'a:a1'), node(g, 'a:a2')].map((n) => [n?.label, n?.task])).toEqual([['planner', 'Plan two Codex workstreams'], ['Workstream A: rate limiter', 'Workstream A: rate limiter']])
+  const listed = [info('a2', 'running', { description: 'Workstream A: rate limiter', model: 'claude-opus-5-5', lastRequest: { at: T, model: 'claude-opus-5-5', effort: 'high' } })]
+  g = reduceAgentList(g, listed, T)
+  expect(node(g, 'a:a2')).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', label: 'Workstream A: rate limiter' })
+  expect(reduceAgentList(g, listed, T + 500)).toBe(g)
+})
+
+test('main takes the model and effort of its own model requests; an agent\'s request and an unchanged one write nothing', async ($, on) => {
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  const step = async (extra: object) => {
+    for await (const chunk of $.turn.step({ turnId: 'u-1', index: 0, model: 'claude-opus-5-5', effort: 'high', messageCount: 1, ...extra })) void chunk
+  }
+  await step({ agentId: 'a1', model: 'claude-haiku-5-5', effort: 'low' })
+  await b.clock.advance(1000)
+  const before = writes.length
+  await step({})
+  await b.clock.advance(1000)
+  expect([writes.length - before, node(writes.at(-1)!, 'main')]).toMatchObject([1, { model: 'claude-opus-5-5', effort: 'high' }])
+  await step({ index: 1 })
+  await b.clock.advance(1000)
+  expect(writes.length - before).toBe(1)
+})
+
+test('while the pane is shown the graph is written at most every 200 ms and the agent list read every 500 ms; hidden, every 2 s', async ($, on) => {
+  let shown = true
+  let reads = 0
+  on('ui.panes', () => ({ value: [{ id: 'swarm', title: 'Swarm', isShown: shown, isFocused: false, isPlaced: true }] }))
+  on('agent.list', () => ((reads += 1), { value: [info('a1', 'running')] }))
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  await b.clock.advance(1000)
+  b.emit([started('t-root', 'main')])
+  await b.clock.settle()
+  writes.length = 0
+  for (let i = 1; i <= 3; i++) {
+    b.emit([{ type: 'tokens', session_id: 'cx-1', thread_id: 't-root', total: i * 100 }])
+    await b.clock.advance(50)
+  }
+  expect(writes.map((g) => node(g, 'c:t-root')?.tokens ?? 'none')).toEqual([])
+  await b.clock.advance(50)
+  expect(writes.map((g) => node(g, 'c:t-root')?.tokens ?? 'none')).toEqual([300])
+
+  await spawn($)
+  await b.clock.advance(499)
+  expect(reads).toBe(0)
+  await b.clock.advance(1)
+  const written = writes.length // the first read changes the agent's role and folder
+  await b.clock.advance(500)
+  expect([reads, writes.length]).toEqual([2, written]) // the same list again writes nothing
+  shown = false
+  await b.clock.advance(500) // the read scheduled while shown
+  await b.clock.advance(1999)
+  expect(reads).toBe(3)
+  await b.clock.advance(1)
+  expect([reads, writes.length]).toEqual([4, written])
+})

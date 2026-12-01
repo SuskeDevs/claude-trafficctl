@@ -14,24 +14,27 @@ import type { Approval } from './approvals'
 import { describe } from './approvals'
 import { callIfUp } from './bridge-client'
 import { getDefaults } from './defaults'
-import { RASTER_BOX, rasterCells } from './draw-raster'
-import { iconPaths, SVG_LAYOUT, svgAlt, svgSource } from './draw-svg'
+import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
+import { iconPaths, SVG_LAYOUT, SVG_WIDEST, svgAlt, svgSource } from './draw-svg'
 import type { Icons } from './draw-svg'
-import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, oneLine, textTree, treeRows } from './draw-text'
+import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf, textTree, treeRows } from './draw-text'
 import { recentFlows } from './flows'
-import { isLive, readGraph } from './graph'
-import { layout } from './layout'
+import { isLive, PANE, readGraph } from './graph'
+import { roomyLayout } from './layout'
 import { widgetGlance } from './widget'
 
-export const PANE = 'swarm'
-// rows is what the inline seat asks for, columns what the dock asks for.
-const OPEN = { id: PANE, title: 'Swarm', rows: 14, columns: 64 } as const
+// rows is what the inline seat asks for; the dock's columns come from dockColumns.
+const OPEN = { id: PANE, title: 'Swarm', rows: 14 } as const
+/** From this terminal width the dock asks for room for 30-column boxes. */
+const WIDE_TERMINAL = 160
 const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
 const RASTER_FROM = 44
 const selected = atom({ plugin: 'codex-swarm', key: 'selected' } as const, 'main')
 const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as const, false)
 /** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
 let fullscreen: boolean | undefined
+/** The terminal's width, as it says while drawing the band. */
+let terminalColumns: number | undefined
 let icons: Promise<Icons | undefined> | undefined
 
 type Report = { thread_id: string; final_message: string | null; log_path: string | null }
@@ -68,12 +71,21 @@ const elapsed = (ms: number): string => {
 }
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
+/** The columns the dock asks for: 64, or 96 on a terminal of 160 columns or more. */
+export const dockColumns = (terminal: number | undefined): number => (terminal !== undefined && terminal >= WIDE_TERMINAL ? 96 : 64)
+
+/** The model in words with its effort, and the id it came from when the words differ. */
+function modelLine(n: GraphNode): string | undefined {
+  const run = runOf(n.model, n.effort)
+  return run === '' ? undefined : n.model !== undefined && modelName(n.model) !== n.model ? `${run} (${n.model})` : run
+}
+
 /** The picked node's rows, label and value. A Codex node's last message and open approvals come from the bridge when it is up. */
 async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[string, string][]> {
   const label = (id: string | undefined): string | undefined => g.nodes.find((m) => m.id === id)?.label ?? id
   const now = await $.clock.now()
   const rows: [string, string | undefined][] = [
-    ['Role', n.role], ['Model', n.model], ['Effort', n.effort],
+    ['Task', n.task === n.label ? undefined : n.task], ['Role', n.role], ['Model', modelLine(n)],
     n.kind === 'codex' ? ['Owner', n.owner === undefined || n.owner === 'main' ? 'main' : label(`a:${n.owner}`)] : ['Started by', label(n.parentId)],
     ['Folder', n.cwd],
     ['Tokens', n.tokens === undefined ? undefined : tokens(n.tokens) + (n.contextWindow ? ` of ${tokens(n.contextWindow)}` : '')],
@@ -109,9 +121,9 @@ async function viewTranscript($: EngineInterface, agentId: string): Promise<void
   if (shown.deny !== undefined) $.ui.toast(`No transcript to show: ${shown.deny}`)
 }
 
-/** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. */
-export async function openPane($: EngineInterface): Promise<string> {
-  const opened = await $.ui.open({ ...OPEN, focus: true })
+/** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
+export async function openPane($: EngineInterface, columns?: number): Promise<string> {
+  const opened = await $.ui.open({ ...OPEN, columns: dockColumns(columns ?? terminalColumns), focus: true })
   return opened.isPlaced ? 'Opened the Swarm pane.' : `The Swarm pane is open but not drawn yet: ${opened.reason}`
 }
 
@@ -124,7 +136,7 @@ export async function autoOpenPane($: EngineInterface): Promise<void> {
   try {
     if (fullscreen === false || (await read($, autoOpened))) return
     await update($, autoOpened, () => true)
-    const opened = await $.ui.open(OPEN)
+    const opened = await $.ui.open({ ...OPEN, columns: dockColumns(terminalColumns) })
     if (!opened.isPlaced) $.ui.log(`the Swarm pane waits to be drawn: ${opened.reason}`, { to: 'debug' })
   } catch (err) {
     $.ui.log(`opening the Swarm pane failed: ${String(err)}`, { to: 'debug' })
@@ -139,6 +151,7 @@ export async function resetPane($: EngineInterface): Promise<void> {
 export function addPaneHooks(on: On): void {
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     if (e.viewport?.isFullscreen !== undefined) fullscreen = e.viewport.isFullscreen
+    if (e.surface === 'terminal' && e.viewport !== undefined) terminalColumns = e.viewport.columns
     return next(e)
   })
 
@@ -166,25 +179,28 @@ export function addPaneHooks(on: On): void {
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
       if (e.props.bodyColumns >= RASTER_FROM) {
         const { Raster } = $.ui.resolve(e)
-        const r = rasterCells(layout(g.nodes, e.props.bodyColumns, RASTER_BOX), g.nodes, node?.id)
+        const r = rasterCells(roomyLayout(g.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), g.nodes, node?.id)
         drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
       }
     } else if (e.props.placement === 'widget') return widgetGlance(g, $.ui.resolve(e))
     else {
       const { Svg } = $.ui.resolve(e)
       const flows = recentFlows(g.nodes, await $.clock.now())
-      const source = svgSource(layout(g.nodes, e.props.bodyColumns, SVG_LAYOUT), g.nodes, node?.id, flows, await readIcons($))
+      const source = svgSource(roomyLayout(g.nodes, e.props.bodyColumns, SVG_LAYOUT, SVG_WIDEST), g.nodes, node?.id, flows, await readIcons($))
       drawing = [<Svg source={source} alt={svgAlt(g.nodes)} isInteractive />]
     }
 
     const defaults = await defaultsLine($)
-    const list = treeRows(g.nodes).map(({ node: n, depth }, i) => (
-      <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
-        {'  '.repeat(depth)}<Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>
-        {' '}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
-        {' '}<Text dimColor>{STATUS_LABEL[n.status]}</Text>
-      </Button>
-    ))
+    const list = treeRows(g.nodes).map(({ node: n, depth }, i) => {
+      const run = runOf(n.model, n.effort)
+      return (
+        <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
+          {'  '.repeat(depth)}<Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>
+          {' '}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
+          {' '}<Text dimColor>{STATUS_LABEL[n.status]}</Text>{run === '' ? '' : <Text dimColor>{` · ${run}`}</Text>}
+        </Button>
+      )
+    })
     const detail = node === undefined ? [] : [
       <Text wrap="truncate-end">
         <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>

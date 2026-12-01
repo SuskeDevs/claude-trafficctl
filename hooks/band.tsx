@@ -4,7 +4,7 @@
 
 import type { On, ThemeKey } from 'claude-code'
 import type { Graph } from '../types'
-import { isLive, readGraph } from './graph'
+import { isLive, noteBand, readGraph } from './graph'
 
 export type BandPart = { text: string; color: ThemeKey }
 
@@ -37,6 +37,7 @@ export function bandParts(g: Graph, columns: number): BandPart[] | undefined {
 export function addBandHook(on: On): void {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const parts = e.props.hasSurvey ? undefined : bandParts(await readGraph($), e.props.bodyColumns)
+    noteBand(parts !== undefined) // the agent-list poll and the graph's writes go faster while the band shows
 
     if (parts === undefined) {
       return next(e)

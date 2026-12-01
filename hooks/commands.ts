@@ -41,10 +41,10 @@ async function stopAll($: EngineInterface): Promise<string> {
   return `Interrupted ${n} Codex session${n === 1 ? '' : 's'}.${failed.length > 0 ? ` Not interrupted: ${failed.join(', ')}.` : ''}`
 }
 
-/** One /swarm run: everything after the name in, the output text back. */
-export async function runSwarm($: EngineInterface, args: string): Promise<string> {
+/** One /swarm run: everything after the name in, and the terminal's width when known; the output text back. */
+export async function runSwarm($: EngineInterface, args: string, columns?: number): Promise<string> {
   const [verb, which, ...rest] = args.split(/\s+/).filter(Boolean)
-  if (verb === undefined) return await openPane($)
+  if (verb === undefined) return await openPane($, columns)
   if (verb === 'stop' && which === undefined) return await stopAll($)
   if (verb !== 'default') return USAGE
   if (which === undefined) return describeDefaults(await getDefaults($))
@@ -72,6 +72,6 @@ export async function registerSwarmCommand($: EngineInterface): Promise<void> {
 
 export function addCommandHooks(on: On): void {
   on('command.run', { command: 'swarm' }, async ($, e) => ({
-    text: await runSwarm($, e.args).catch((err: unknown) => `/swarm failed: ${err instanceof Error ? err.message : String(err)}`),
+    text: await runSwarm($, e.args, e.presentation.columns).catch((err: unknown) => `/swarm failed: ${err instanceof Error ? err.message : String(err)}`),
   }))
 }
