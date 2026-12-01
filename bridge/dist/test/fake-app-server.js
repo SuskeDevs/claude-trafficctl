@@ -1,0 +1,79 @@
+// A scripted stand-in for `codex app-server`, for the bridge tests.
+// It speaks the same framing: one JSON object per line, no "jsonrpc" field.
+// It answers initialize, and takes its cues as requests named fake/...
+// Like the real one it exits with code 0 when stdin closes, unless started
+// with --ignore-eof. With --ignore-sigterm it also ignores SIGTERM.
+const flags = new Set(process.argv.slice(2));
+const received = [];
+// Open server requests: their id, and the cue request waiting for the answer.
+const asked = new Map();
+let asks = 0;
+let buffer = '';
+function write(message) {
+    process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+// A split answer goes out in two writes 20 ms apart, so the reader sees half a line first.
+function answer(id, result, delayMs = 0, split = false) {
+    const line = `${JSON.stringify({ id, result })}\n`;
+    const cut = split ? 10 : line.length;
+    setTimeout(() => process.stdout.write(line.slice(0, cut)), delayMs);
+    setTimeout(() => process.stdout.write(line.slice(cut)), delayMs + 20);
+}
+function handle(message) {
+    const { id, method, params = {} } = message;
+    if (method === undefined) {
+        // An answer to one of our server requests: hand it to the cue that asked.
+        const cueId = asked.get(String(id));
+        asked.delete(String(id));
+        answer(cueId, { answer: message });
+        return;
+    }
+    if (id === undefined) {
+        return;
+    }
+    switch (method) {
+        case 'initialize':
+            return answer(id, { userAgent: 'fake/0.0.0', codexHome: '/fake/codex-home', platformFamily: 'unix', platformOs: 'linux' });
+        case 'fake/received':
+            return answer(id, { messages: received });
+        case 'fake/echo':
+            return answer(id, { value: params.value }, Number(params.delayMs ?? 0), params.split === true);
+        case 'fake/notify':
+            write({ method: params.method, params: params.params, emittedAtMs: Date.now() });
+            return answer(id, {});
+        case 'fake/serverRequest': {
+            asks += 1;
+            asked.set(`srv-${asks}`, id);
+            return write({ id: `srv-${asks}`, method: params.method, params: params.params });
+        }
+        case 'fake/garbage':
+            process.stdout.write('this is not json\n');
+            return answer(id, {});
+        case 'fake/exit':
+            return process.exit(Number(params.code ?? 0));
+        default:
+            write({ error: { code: -32600, message: `Invalid request: unknown variant \`${method}\`` }, id });
+    }
+}
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        const message = JSON.parse(line);
+        received.push(message);
+        handle(message);
+    }
+});
+process.stdin.on('end', () => {
+    if (!flags.has('--ignore-eof')) {
+        process.exit(0);
+    }
+    // Stay up as a stuck server would, but never past 20 s, so no test leaves it behind.
+    setTimeout(() => process.exit(4), 20_000);
+});
+if (flags.has('--ignore-sigterm')) {
+    process.on('SIGTERM', () => { });
+}
+export {};

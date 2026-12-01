@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p bridge",
+    "protocol": "sh bridge/scripts/gen-protocol.sh",
     "check": "pnpm run types && tsc -p . && tsc -p bridge --noEmit",
     "types": "test -f .claude-plugin/types/tsconfig.json || (mkdir -p .claude-plugin/types/claude-code && cp \"$(ls -t /tmp/claude-$(id -u)/bundled-skills/*/*/plugin-authoring/types/claude-code.d.ts | head -n 1)\" .claude-plugin/types/claude-code/index.d.ts)",
     "test:bridge": "node --test 'bridge/dist/test/**/*.spec.js'"
