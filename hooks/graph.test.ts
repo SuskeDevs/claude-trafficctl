@@ -161,3 +161,22 @@ test('the agent list is read every 2 s while a Claude agent runs, and no more on
   await b.clock.advance(10_000)
   expect([reads, node(writes.at(-1)!, 'a:a1')?.status]).toEqual([2, 'done'])
 })
+
+test('after /clear, an agent-list poll scheduled before it adds nothing back to the reset graph', async ($, on) => {
+  let reads = 0
+  let list = [info('a1', 'running')]
+  on('agent.list', () => ((reads += 1), { value: list }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  await spawn($)
+  await b.clock.advance(1000)
+  await $.session.end({ reason: 'clear', sessionId: 'feedc0ffee00-wait', resume: { id: 'feedc0ffee00-wait' } })
+  await b.clock.advance(10_000)
+  expect([reads, writes.at(-1)?.nodes.map((n) => n.id)]).toEqual([0, ['main']])
+  // A spawn in the new conversation starts the poll again.
+  list = [info('a2', 'running')]
+  await spawn($)
+  await b.clock.advance(2500)
+  expect([reads, writes.at(-1)?.nodes.map((n) => n.id)]).toEqual([1, ['main', 'a:a2']])
+})

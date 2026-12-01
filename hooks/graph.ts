@@ -226,6 +226,7 @@ let loading: Promise<void> | undefined
 let writeAt = 0 // the earliest time the next write may go
 let writing = false // a write is scheduled
 let polling = false
+let epoch = 0 // raised by each reset: an agent-list poll scheduled before it does nothing
 
 const claudeRunning = (g: Graph | undefined): boolean => g?.nodes.some((n) => n.kind === 'claude' && !isFinished(n.status)) === true
 
@@ -238,7 +239,7 @@ async function change($: EngineInterface, reduce: (g: Graph, now: number) => Gra
     const next = reduce(current ?? EMPTY_GRAPH, now)
     if (!polling && claudeRunning(next)) {
       polling = true
-      $.clock.after(POLL_MS, () => void poll($))
+      schedulePoll($)
     }
     if (next === current) return
     current = next
@@ -257,15 +258,24 @@ async function flush($: EngineInterface): Promise<void> {
   if (g !== undefined) await update($, graph, () => g).catch((err: unknown) => $.ui.log(`writing the swarm graph failed: ${String(err)}`, { to: 'debug' }))
 }
 
-async function poll($: EngineInterface): Promise<void> {
+function schedulePoll($: EngineInterface): void {
+  const mine = epoch
+  $.clock.after(POLL_MS, () => void poll($, mine))
+}
+
+/** One read of the agent list; dropped, and not scheduled again, once a reset came after it was scheduled. */
+async function poll($: EngineInterface, mine: number): Promise<void> {
+  if (mine !== epoch) return
   try {
     const list = await $.agent.list()
-    await change($, (g, now) => reduceAgentList(g, list, now))
+    // Checked again as the change applies, since a reset can land while it waits.
+    await change($, (g, now) => (mine === epoch ? reduceAgentList(g, list, now) : g))
   } catch (err) {
     $.ui.log(`reading the agent list failed: ${String(err)}`, { to: 'debug' })
   }
+  if (mine !== epoch) return
   polling = claudeRunning(current)
-  if (polling) $.clock.after(POLL_MS, () => void poll($))
+  if (polling) schedulePoll($)
 }
 
 /** The graph as last written, for the band and the pane. */
@@ -286,8 +296,10 @@ export async function resumeGraph($: EngineInterface): Promise<void> {
   await change($, (g) => g)
 }
 
-/** At session.end: a new session starts with main alone. */
+/** At session.end: a new session starts with main alone, and a poll already scheduled adds nothing back. */
 export async function resetGraph($: EngineInterface): Promise<void> {
+  epoch += 1
+  polling = false
   current = EMPTY_GRAPH
   loading = Promise.resolve()
   await update($, graph, () => EMPTY_GRAPH)

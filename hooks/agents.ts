@@ -30,6 +30,27 @@ export function forgetBridge(): void {
   posted = -1
 }
 
+/**
+ * After a reload this module starts with no tree, so the next post would drop
+ * the older agents from the bridge's ancestor check. The bridge's /snapshot
+ * holds the tree last posted (`agents`): what is not known here comes back
+ * from it. True when the tree then matches the bridge's, so nothing is posted.
+ */
+export function restoreAgentTree(agents: unknown): boolean {
+  if (!Array.isArray(agents)) return false
+  const listed = agents.filter((a): a is { id: string; parentId?: string | null } =>
+    typeof a?.id === 'string' && (a.parentId == null || typeof a.parentId === 'string'))
+  for (const { id, parentId } of listed) if (!parents.has(id)) addAgent(id, parentId ?? undefined)
+  const same = parents.size === listed.length && listed.every(({ id, parentId }) => parents.get(id) === (parentId ?? null))
+  if (same) posted = changes
+  return same
+}
+
+/** The tree as POST /agents sends it. */
+export function agentTree(): { id: string; parentId: string | null }[] {
+  return [...parents].map(([id, parentId]) => ({ id, parentId }))
+}
+
 function addAgent(id: string, parentId: string | undefined): void {
   if (parents.get(id) === (parentId ?? null)) return
   parents.set(id, parentId ?? null)
@@ -39,7 +60,7 @@ function addAgent(id: string, parentId: string | undefined): void {
 async function postTree($: EngineInterface): Promise<void> {
   if (!bridgeUp || posted === changes || parents.size === 0) return
   const at = changes
-  const reply = await call($, 'POST', '/agents', { agents: [...parents].map(([id, parentId]) => ({ id, parentId })) })
+  const reply = await call($, 'POST', '/agents', { agents: agentTree() })
   if (reply.ok) posted = at
   else debug($, `posting the agent tree failed: ${reply.message ?? reply.error}`)
 }

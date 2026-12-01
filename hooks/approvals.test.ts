@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { agentTree, restoreAgentTree } from './agents'
 import { bootBridge, CORE, posts, use } from './fake-bridge'
 
 const AP = {
@@ -94,4 +95,14 @@ test('an agent that ends hands its open sessions to its parent, or main, and its
   expect(await report($, 'a3', 'a1', 'stopped')).toContain('report\n\nCodex sessions now yours, because this agent ended with them open: cx-2.')
   expect(await report($, 'a4', 'a1', 'completed')).toBe('report')
   expect(posts(b, '/owners/transfer')).toEqual([{ from: 'a2', to: 'a1' }, { from: 'a1', to: 'main' }, { from: 'a3', to: 'main' }, { from: 'a4', to: 'main' }])
+})
+
+// A test file holds its own copy of agents.ts, one with no tree yet, as the module after a reload is.
+test('after a reload the tree comes back from the snapshot, and agents known here keep their place', () => {
+  const tree = [{ id: 'old1', parentId: null }, { id: 'old2', parentId: 'old1' }]
+  expect(restoreAgentTree(undefined)).toBe(false)
+  expect(restoreAgentTree([...tree, { id: 7 }, 'junk', null])).toBe(true) // the bridge's own tree: nothing to post
+  expect(agentTree()).toEqual(tree)
+  expect(restoreAgentTree([{ id: 'old2', parentId: null }, { id: 'old3', parentId: 'old2' }])).toBe(false)
+  expect(agentTree()).toEqual([...tree, { id: 'old3', parentId: 'old2' }])
 })

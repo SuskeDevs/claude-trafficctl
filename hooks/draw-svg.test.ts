@@ -1,0 +1,124 @@
+import { expect, test } from 'claude-code/testing'
+import type { GraphNode } from '../types'
+import { escapeXml, SVG_LAYOUT, SVG_MAX, svgAlt, svgSource } from './draw-svg'
+import type { Flow } from './draw-svg'
+import { layout } from './layout'
+
+/** A small XML check, as no parser is at hand here: tags nest and close, one root, attributes quoted once each, no bare & or <. */
+function xmlProblem(src: string): string | undefined {
+  const tag = /<(\/?)([A-Za-z][\w:.-]*)((?:\s+[A-Za-z_:][\w:.-]*="[^"<>]*")*)\s*(\/?)>/y
+  const bareAmp = /&(?!(?:amp|lt|gt|quot|apos);)/
+  const stack: string[] = []
+  let roots = 0
+  let at = 0
+  while (at < src.length) {
+    const lt = src.indexOf('<', at)
+    const text = src.slice(at, lt < 0 ? src.length : lt)
+    if (bareAmp.test(text)) return `a bare & in ${text}`
+    if (stack.length === 0 && text.trim() !== '') return 'text outside the root'
+    if (lt < 0) break
+    tag.lastIndex = lt
+    const m = tag.exec(src)
+    if (m === null) return `a bad tag: ${src.slice(lt, lt + 60)}`
+    const [, close, name = '', attrs = '', self] = m
+    const pairs = [...attrs.matchAll(/([\w:.-]+)="([^"]*)"/g)]
+    if (pairs.some(([, , value]) => bareAmp.test(value ?? '')) || new Set(pairs.map(([, key]) => key)).size !== pairs.length) return `bad attributes in <${name}>`
+    if (close === '/' && stack.pop() !== name) return `</${name}> closes the wrong element`
+    if (close !== '/' && stack.length === 0) roots += 1
+    if (close !== '/' && self !== '/') stack.push(name)
+    at = tag.lastIndex
+  }
+  return stack.length > 0 ? `<${stack.at(-1)}> is not closed` : roots === 1 ? undefined : `${roots} roots`
+}
+
+const node = (id: string, parentId: string | undefined, kind: GraphNode['kind'], status: GraphNode['status'], extra: Partial<GraphNode> = {}): GraphNode =>
+  ({ id, parentId, kind, label: id, status, model: 'model-x', effort: 'high', startedAt: 0, approvals: 0, ...extra })
+// The mockup's 9 nodes at the step where an approval is escalated.
+const MOCKUP = [
+  node('main', undefined, 'main', 'waiting'), node('planner', 'main', 'claude', 'done'), node('auth', 'main', 'claude', 'working'),
+  node('rate', 'main', 'claude', 'waiting'), node('cx1', 'auth', 'codex', 'needs-approval', { approvals: 2 }),
+  node('map', 'cx1', 'codex-sub', 'working', { role: 'explorer' }), node('tst', 'cx1', 'codex-sub', 'failed', { role: 'worker', model: undefined }),
+  node('cx2', 'rate', 'codex', 'working'), node('bench', 'cx2', 'codex-sub', 'done', { role: 'worker' }),
+]
+const draw = (nodes: GraphNode[], columns = 200, selected?: string, flows: Flow[] = []) => svgSource(layout(nodes, columns, SVG_LAYOUT), nodes, selected, flows)
+const groups = (src: string) => [...src.matchAll(/<g class="(node [^"]*)"/g)].map((m) => m[1])
+const count = (src: string, part: string) => src.split(part).length - 1
+
+test('the source parses as XML and holds one group, one title and one status dot per node, and an edge per child', () => {
+  const src = draw(MOCKUP)
+  expect(xmlProblem(src)).toBeUndefined()
+  expect([groups(src).length, count(src, '<title>'), count(src, 'class="dot"'), count(src, '<path class="edge')]).toEqual([9, 9, 9, 8])
+  expect(src).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" class="swarm" viewBox="-12 -12 \d+ \d+" width="\d+" height="\d+">/)
+  // Nothing the engine refuses in a drawing: no links, comments, processing instructions, backslashes or control characters.
+  expect(src).not.toMatch(/href|url\(|<!|<\?|\\|[\u0000-\u001f]/)
+  expect(xmlProblem('<svg><g></svg>')).toBe('</svg> closes the wrong element')
+  expect(xmlProblem('<svg><text>a & b</text></svg>')).toBe('a bare & in a & b')
+})
+
+test('labels, roles and activity are escaped, and control characters dropped', () => {
+  const nasty = '<script>alert("x")</script> & \'q\'\u0007\nend'
+  const src = draw([node('main', undefined, 'main', 'working', { label: nasty, activity: nasty, role: nasty })])
+  expect(xmlProblem(src)).toBeUndefined()
+  expect(src).not.toContain('<script')
+  expect(src).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &apos;q&apos; end')
+  expect(escapeXml('a<b>&"\'\u0000c')).toBe('a&lt;b&gt;&amp;&quot;&apos; c')
+})
+
+test('both colour schemes are carried, and reduced motion stops the animation', () => {
+  const src = draw(MOCKUP)
+  const dark = src.slice(src.indexOf('@media (prefers-color-scheme: dark)'))
+  for (const light of ['#D77757', '#5769F7', '#966C1E', '#2C7A39']) expect(src).toContain(light)
+  for (const shade of ['--claude:#D77757', '--codex:#B1B9F9', '--amber:#FFC107', '--ok:#4EBA65']) expect(dark).toContain(shade)
+  expect(src).toContain('@media (prefers-reduced-motion: reduce){.dot,.edge{animation:none}.flow{display:none}}')
+})
+
+test('open approvals are marked with an amber outline, a badge with the count and an amber edge', () => {
+  const src = draw(MOCKUP)
+  expect(groups(src)).toContain('node k-codex s-needs-approval appr')
+  expect(src).toContain('<g class="badge" transform="translate(146 2)"><circle r="9"/><text y="4">2</text></g>')
+  expect(count(src, 'class="badge"')).toBe(1)
+  expect(count(src, 'class="edge k-codex live appr"')).toBe(1)
+  expect(svgAlt(MOCKUP)).toBe('Swarm graph of 9 nodes, 5 running, 2 approvals waiting')
+})
+
+test('kinds and states: Codex subagents dashed, working dots and edges move, finished nodes dimmed, the selected one ringed', () => {
+  const src = draw(MOCKUP, 200, 'cx2')
+  expect(groups(src)).toEqual([
+    'node k-main s-waiting', 'node k-claude s-done end', 'node k-claude s-working', 'node k-codex s-needs-approval appr',
+    'node k-codex s-working sub', 'node k-codex s-failed sub end', 'node k-claude s-waiting', 'node k-codex s-working', 'node k-codex s-done sub end',
+  ])
+  expect([count(src, 'class="ring"'), count(src, 'class="edge k-claude live"'), count(src, 'class="edge k-codex live"')]).toEqual([1, 1, 2])
+  expect(src).toContain('<text class="meta" x="12" y="37">failed · worker</text>')
+})
+
+test('a hand-off dot travels its edge, backwards when it goes up; one with no edge between its ends is left out', () => {
+  const flows: Flow[] = [{ from: 'cx1', to: 'auth', tone: 'amber' }, { from: 'main', to: 'rate', tone: 'claude' }, { from: 'main', to: 'map', tone: 'ok' }]
+  const src = draw(MOCKUP, 200, undefined, flows)
+  expect(xmlProblem(src)).toBeUndefined()
+  const dots = [...src.matchAll(/<circle class="flow (fl-\w+)" r="4.5"><animateMotion ([^>]*)\/>/g)].map((m) => [m[1], m[2]?.includes('keyPoints="1;0"')])
+  expect(dots).toEqual([['fl-amber', true], ['fl-claude', false]])
+})
+
+test('the indented mode draws elbows into each child; boxes never touch', () => {
+  const src = draw(MOCKUP, 40)
+  expect(xmlProblem(src)).toBeUndefined()
+  expect(count(src, '<path class="edge')).toBe(8)
+  for (const [, d] of src.matchAll(/<path class="edge[^"]*" d="([^"]*)"/g)) expect(d).toMatch(/^M[\d.]+ [\d.]+V[\d.]+Q[\d. ]+H[\d.]+$/)
+  const ys = [...src.matchAll(/transform="translate\([\d.]+ ([\d.]+)\)"><title>/g)].map((m) => Number(m[1]))
+  expect(ys).toEqual(MOCKUP.map((_, i) => i * 54 + 2))
+})
+
+const big = (total: number): GraphNode[] => Array.from({ length: total }, (_, i) => node(i === 0 ? 'main' : `n${i}`, i === 0 ? undefined : i < 8 ? 'main' : `n${(i % 7) + 1}`,
+  i === 0 ? 'main' : i % 3 === 0 ? 'codex-sub' : 'claude', i % 4 === 0 ? 'working' : 'done',
+  { label: `<${'a long label & more '.repeat(10)}${i}>`, activity: `"${'running a long command line '.repeat(20)}"`, role: 'r'.repeat(300), approvals: i % 9 === 0 ? 1 : 0 }))
+
+test('60 nodes with long texts stay under the cap in full; past the cap the drawing goes lean, then says what it left out', () => {
+  const sixty = draw(big(60), 400)
+  expect([sixty.length <= SVG_MAX, groups(sixty).length, count(sixty, 'class="meta"'), xmlProblem(sixty)]).toEqual([true, 60, 60, undefined])
+  const huge = draw(big(1500), 400)
+  expect([huge.length <= SVG_MAX, xmlProblem(huge), count(huge, 'class="meta"')]).toEqual([true, undefined, 0])
+  const drawn = groups(huge).length
+  expect(drawn).toBeGreaterThan(100)
+  expect(huge).toContain(`<text class="more" x="0" y="`)
+  expect(huge).toContain(`>${1500 - drawn} more not drawn; the list below has every node</text>`)
+})
