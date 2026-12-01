@@ -1,4 +1,5 @@
 import type { Register } from 'claude-code'
+import { addAgentHooks, forgetBridge } from './agents'
 import { newGeneration, resume, shutdown } from './bridge-client'
 import { addToolHooks, onBridgeEvents, registerTools } from './tools'
 
@@ -25,8 +26,10 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     await shutdown($)
+    forgetBridge()
     return next(e)
   })
 
   addToolHooks(on, options)
+  addAgentHooks(on)
 }

@@ -1,6 +1,6 @@
-// For the wait and answer tests: a session that finds its bridge already
-// running, on a mocked clock. The test sets the bridge's routes and scripts the
-// person's dialogs; /events polls are held.
+// For the wait, answer and approval tests: a session that finds its bridge
+// already running, on a mocked clock. The test sets the bridge's routes, emits
+// its events (held /events polls take them), and scripts the person's dialogs.
 
 import type { On } from 'claude-code'
 import { mock } from 'claude-code/testing'
@@ -8,13 +8,21 @@ import type { Engine } from 'claude-code/testing'
 
 type Route = (body: Record<string, unknown>, query: URLSearchParams) => object | Promise<object>
 export const tool = (name: string) => `mcp__codex-swarm__${name}` as const
+export const CORE = { plugin: 'engine', tier: 'core' } as const
 
 export async function bootBridge($: Engine, on: On) {
   const clock = mock.clock(on)
+  let seq = 0
+  let agents = 0
   const b = {
-    clock, routes: {} as Record<string, Route>, fetches: [] as string[], logs: [] as string[], asked: [] as string[],
+    clock, routes: {} as Record<string, Route>, fetches: [] as string[], logs: [] as string[], asked: [] as string[], notified: [] as string[],
     /** The person's next answers, in order: an option's label, typed text, or null to dismiss. */
     person: [] as (string | null)[],
+    queued: [] as object[], held: [] as (() => void)[],
+    emit(events: object[]) {
+      b.queued.push(...events.map((e) => ({ seq: (seq += 1), at: '', ...e })))
+      b.held.shift()?.()
+    },
   }
   const ok = (r: object) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, ...r }) } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -22,8 +30,11 @@ export async function bootBridge($: Engine, on: On) {
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } as Record<string, string>)[e.name] }))
   on('fs.read', () => ({ value: '{ "version": "0.1.0" }' }))
   on('ui.log', (_, e) => (b.logs.push(e.text), { value: undefined }))
+  on('ui.notify', (_, e) => (b.notified.push(e.text), { value: { isSent: false, reason: 'no-channel' } as const }))
   on('tool.register', (_, e) => ({ value: { tool: tool(e.name) } }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: 'codex-cli 0.172.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('agent.spawn', () => ({ model: 'm', agentId: `a${(agents += 1)}` }))
+  on('agent.report', (_, e) => ({ text: e.text }))
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     const { questions } = e as unknown as { questions: { question: string }[] }
     b.asked.push(questions[0]!.question)
@@ -35,7 +46,11 @@ export async function bootBridge($: Engine, on: On) {
     const route = `${e.init?.method ?? 'GET'} ${url.pathname}`
     b.fetches.push(`${route}${url.search}${e.init?.body ? ` ${String(e.init.body)}` : ''}`)
     if (route === 'GET /health' || route === 'GET /snapshot') return ok({ version: '0.1.0', pid: 7, codex: { state: 'ready' }, seq: 0 })
-    if (route === 'GET /events') return new Promise<never>(() => undefined)
+    if (route === 'GET /events') {
+      if (b.queued.length === 0) await new Promise<void>((resolve) => b.held.push(resolve))
+      const events = b.queued.splice(0)
+      return ok({ events, next: seq })
+    }
     return ok(await (b.routes[route] ?? (() => ({})))(JSON.parse(String(e.init?.body ?? '{}')) as Record<string, unknown>, url.searchParams))
   })
   await $.session.start({ cwd: '/home/u/repo', surface: 'terminal', isInteractive: true })

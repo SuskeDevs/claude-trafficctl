@@ -5,8 +5,9 @@
 // message } with the codes of plan 8. Slice 9a fills in model and effort.
 
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
+import { noteBridgeUp } from './agents'
 import type { Approval } from './approvals'
-import { decideByPerson } from './approvals'
+import { decideByPerson, setApprovalSeconds, watchApprovals } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { ensureWorktree, validateStartPlace } from './worktree'
@@ -125,9 +126,14 @@ async function callerFolder($: EngineInterface, agentId: string | undefined): Pr
   return row?.cwd ?? (await $.session.cwd())
 }
 
-// Slice 10 reduces these into the graph; until then they go to the debug log.
+// Approvals start their timer here, and the agent tree is posted once the bridge is seen.
+// Slice 10 reduces the events into the graph; until then they go to the debug log.
 export function onBridgeEvents($: EngineInterface): OnEvents {
-  return (events) => $.ui.log(`bridge events ${events.map((e) => `${e.seq} ${e.type}`).join(', ')}`, { to: 'debug' })
+  return async (events) => {
+    $.ui.log(`bridge events ${events.map((e) => `${e.seq} ${e.type}`).join(', ')}`, { to: 'debug' })
+    watchApprovals($, events)
+    await noteBridgeUp($)
+  }
 }
 
 /**
@@ -138,7 +144,10 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
  */
 async function ask($: EngineInterface, method: string, path: string, body?: unknown): Promise<Reply> {
   const reply = await call($, method, path, body)
-  if (reply.ok || reply.error !== 'bridge_failed') await startEventLoop($, onBridgeEvents($))
+  if (reply.ok || reply.error !== 'bridge_failed') {
+    await startEventLoop($, onBridgeEvents($))
+    await noteBridgeUp($)
+  }
   return reply
 }
 
@@ -310,6 +319,7 @@ export async function registerTools($: EngineInterface): Promise<boolean> {
 export function addToolHooks(on: On, options: PluginOptions): void {
   const number = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
   const ctx: Ctx = { maxRunningSessions: number(options.maxRunningSessions, 4), minFreeGb: number(options.minFreeGb, 5) }
+  setApprovalSeconds(number(options.approvalSeconds, 120))
   const answer = (result: Result) => ({ result: JSON.stringify(result) })
   const crashed = (err: unknown): Failure => failure('bridge_failed', `the tool failed: ${err instanceof Error ? err.message : String(err)}`)
   on('tool.run', { tool: 'mcp__codex-swarm__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
