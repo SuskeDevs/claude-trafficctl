@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { request } from 'node:http'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const main = fileURLToPath(new URL('../src/main.js', import.meta.url))
+const fake = fileURLToPath(new URL('./fake-app-server.js', import.meta.url))
+const { version } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }
+type Reply = { status: number; ok: boolean; error?: string; [field: string]: any }
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function gone(pid: number, ms = 8000): Promise<boolean> {
+  for (const end = Date.now() + ms; alive(pid) && Date.now() < end;) await sleep(50)
+  return !alive(pid)
+}
+
+// A short folder under /tmp/claude-<uid>, since a socket path must stay under about 100 bytes.
+function folder(t: TestContext): string {
+  const root = `/tmp/claude-${process.getuid?.() ?? 0}`
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  const dir = mkdtempSync(join(root, 'cxs-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+// Starts a bridge on the fake app-server, its output in bridge.log, and waits
+// for its socket. Whatever a test leaves running is killed by PID afterwards.
+async function launch(t: TestContext) {
+  const dir = folder(t)
+  const [socket, stateDir] = [join(dir, 'run', 'b.sock'), join(dir, 'state')]
+  const out = openSync(join(dir, 'bridge.log'), 'a')
+  const child = spawn(process.execPath, [main, '--socket', socket, '--session', 'test', '--state-dir', stateDir], {
+    stdio: ['ignore', out, out], env: { ...process.env, CODEX_SWARM_CODEX: JSON.stringify([process.execPath, fake]) },
+  })
+  closeSync(out)
+  const started = { pid: child.pid as number, socket, version }
+  t.after(() => void (alive(started.pid) && process.kill(started.pid, 'SIGKILL')))
+  const call = (method: string, path: string, body?: object) => new Promise<Reply>((resolve, reject) => {
+    const req = request({ socketPath: socket, path, method }, (res) => {
+      let text = ''
+      res.setEncoding('utf8').on('data', (chunk: string) => { text += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, ...JSON.parse(text) } as Reply))
+    })
+    req.on('error', reject).end(body === undefined ? undefined : JSON.stringify(body))
+  })
+  for (const end = Date.now() + 5000; !(await call('GET', '/snapshot').then(() => true, () => false)) && Date.now() < end;) await sleep(50)
+  const file = (...parts: string[]) => readFileSync(join(stateDir, ...parts), 'utf8')
+  return { ...started, stateDir, call, file, log: () => readFileSync(join(dir, 'bridge.log'), 'utf8') }
+}
+
+const types = (reply: Reply): string[] => reply.events.map((event: { type: string }) => event.type)
+
+test('the bridge serves every route, and /shutdown interrupts and exits', async (t) => {
+  const b = await launch(t)
+  assert.equal(b.file('pid').trim(), String(b.pid))
+  assert.deepEqual([statSync(b.stateDir).mode & 0o777, statSync(dirname(b.socket)).mode & 0o777], [0o700, 0o700])
+  const health = await b.call('GET', '/health')
+  assert.deepEqual([health.ok, health.version, health.pid, health.codexVersion, health.running], [true, b.version, b.pid, '0.0.0', 0])
+  const resetsAt = new Date(1_800_000_000_000).toISOString()
+  assert.deepEqual(health.codex, { state: 'ready', reason: null, resetsAt, plan: 'pro', usedPercent: 2, windowMins: 10080 })
+  const appServer = Number(/app-server (\d+) started/.exec(b.log())?.[1])
+
+  const start = { owner: 'a-2', task: 'Keep going', cwd: '/work/repo' }
+  assert.deepEqual([(await b.call('POST', '/sessions', start)).session.session_id, (await b.call('GET', '/nowhere')).status], ['cx-1', 404])
+  const bad = await b.call('POST', '/sessions', { owner: 'main', cwd: '/work/repo' })
+  assert.deepEqual([bad.status, bad.ok, bad.error, bad.message], [400, false, 'bad_input', 'task must be a non-empty string'])
+  assert.equal((await b.call('POST', '/sessions/cx-9/stop', { caller: 'main' })).error, 'not_found')
+  const agents = [{ id: 'a-1', parentId: null }, { id: 'a-2', parentId: 'a-1' }, { id: 'a-3', parentId: 'a-1' }]
+  assert.equal((await b.call('POST', '/agents', { agents })).ok, true)
+  assert.equal((await b.call('POST', '/sessions/cx-1/send', { caller: 'a-3', message: 'hi' })).error, 'not_owner')
+  assert.equal((await b.call('POST', '/sessions/cx-1/send', { caller: 'a-1', message: 'hi' })).delivered, 'steered')
+
+  // /events answers at once when it has events, waits for the next one, and times out empty.
+  const first = await b.call('GET', '/events?after=0&timeout=1')
+  assert.deepEqual(types(first), ['codex.state', 'session.started', 'turn.started'])
+  const polling = b.call('GET', `/events?after=${first.next}&timeout=5`)
+  await sleep(100)
+  assert.deepEqual((await b.call('POST', '/owners/transfer', { from: 'a-2', to: 'a-1' })).moved, ['cx-1'])
+  const woke = await polling
+  assert.deepEqual([types(woke), woke.next], [['session.owner'], first.next + 1])
+  const began = Date.now()
+  assert.deepEqual(await b.call('GET', `/events?after=${woke.next}&timeout=0.5`), { status: 200, ok: true, events: [], next: woke.next })
+  assert.ok(Date.now() - began >= 450)
+
+  // /wait returns a turn end once to each owner, and times out on a turn still running.
+  const waiting = b.call('GET', '/wait?owner=a-1&timeout=5')
+  await sleep(100)
+  assert.equal((await b.call('POST', '/sessions/cx-1/stop', { caller: 'main', mode: 'interrupt' })).state, 'interrupted')
+  const ended = await waiting
+  assert.deepEqual([ended.reason, ended.sessions.map((r: { state: string }) => r.state)], ['completed', ['interrupted']])
+  assert.equal((await b.call('GET', '/wait?owner=a-1&timeout=1')).reason, 'nothing_running')
+  assert.equal((await b.call('GET', '/wait?owner=main&ids=cx-1')).reason, 'completed')
+  await b.call('POST', '/sessions', { ...start, owner: 'main' })
+  assert.deepEqual(await b.call('GET', '/wait?owner=main&ids=cx-2&timeout=0.3'), { status: 200, ok: true, reason: 'timeout' })
+
+  const status = await b.call('GET', '/status?owner=main')
+  assert.deepEqual([status.codex.state, status.sessions.map((r: { session_id: string }) => r.session_id), status.approvals], ['ready', ['cx-2'], []])
+  assert.equal((await b.call('GET', '/status?all=true')).sessions.length, 2)
+  const snapshot = await b.call('GET', '/snapshot')
+  assert.deepEqual([snapshot.sessions.length, snapshot.agents, snapshot.seq], [2, agents, (await b.call('GET', '/events?after=0')).next])
+
+  assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true })
+  assert.ok(await gone(b.pid), 'the bridge exited')
+  assert.ok(await gone(appServer), 'the app-server exited')
+  assert.equal(existsSync(b.socket) || existsSync(join(b.stateDir, 'pid')), false)
+  assert.match(b.log(), /"type":"turn.completed","session_id":"cx-2".*"status":"interrupted"/)
+})

@@ -1,8 +1,21 @@
-// The bridge: the helper process that will hold the Codex connection.
-// For now it prints its name and version, then exits.
-import { existsSync, readFileSync } from 'node:fs'
+// The bridge: a detached helper, one per Claude session (plan 7.1). It serves
+// the plugin over a Unix socket and holds one codex app-server, started on the
+// first /health or /sessions request. It exits on /shutdown or SIGTERM.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { createHttp, isLive } from './http.ts'
+import type { Codex } from './http.ts'
+import { createLog, line } from './log.ts'
+import { createClient, RpcError } from './rpc.ts'
+import type { Client } from './rpc.ts'
+import { createSessions } from './sessions.ts'
+import type { GetAccountRateLimitsResponse, GetAccountResponse } from './protocol/v2/index.d.ts'
+
+const ARGS = { socket: { type: 'string' }, session: { type: 'string' }, 'state-dir': { type: 'string' } } as const
 
 // The version is the one in package.json. The search walks up from this file,
 // so it works from bridge/dist/src (compiled) and from bridge/src (run as .ts).
@@ -22,4 +35,121 @@ function packageVersion(): string {
   }
 }
 
-process.stdout.write(`${JSON.stringify({ name: 'codex-swarm-bridge', version: packageVersion() })}\n`)
+const accepts = (socket: string): Promise<boolean> => new Promise((resolve) => {
+  const probe = connect(socket).once('error', () => resolve(false)).once('connect', () => {
+    probe.destroy()
+    resolve(true)
+  })
+})
+
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+const BLANK: Codex = { state: 'starting', reason: null, resetsAt: null, plan: null, usedPercent: null, windowMins: null }
+
+async function run(): Promise<void> {
+  const { values } = parseArgs({ options: { ...ARGS, version: { type: 'boolean' } } })
+  const version = packageVersion()
+  if (values.version === true) return void process.stdout.write(`${JSON.stringify({ name: 'codex-swarm-bridge', version })}\n`)
+  const { socket, session, 'state-dir': stateDir } = values
+  if (!socket || !session || !stateDir) throw new Error('usage: main.js --socket S --session ID --state-dir D')
+  for (const dir of [stateDir, dirname(socket)]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (await accepts(socket)) throw new Error(`a bridge already answers on ${socket}`)
+  rmSync(socket, { force: true }) // left by a bridge that died
+  const pidFile = join(stateDir, 'pid')
+  writeFileSync(pidFile, `${process.pid}\n`)
+  line(`bridge ${version} for Claude session ${session}, pid ${process.pid}`)
+  const log = createLog()
+
+  // CODEX_SWARM_CODEX, a JSON list, replaces the command; the tests point it at a fake.
+  const argv = JSON.parse(process.env.CODEX_SWARM_CODEX ?? 'null') as string[] | null ?? ['codex', 'app-server', '--listen', 'stdio://']
+  let client: Client | undefined
+  let starting: Promise<void> | undefined
+  let codexVersion: string | null = null
+  let codex = BLANK
+  let stopping = false
+  const setCodex = (next: Codex): void => {
+    if (next.state !== codex.state || next.reason !== codex.reason) log.append({ type: 'codex.state', ...next })
+    codex = next
+  }
+  const down = (why: string) => (error: unknown) => setCodex({ ...BLANK, state: 'unavailable', reason: `${why}: ${message(error)}` })
+
+  // Requests go to whichever app-server runs now, so a restarted one serves the same sessions.
+  const sessions = createSessions({
+    request: <T>(method: string, params?: unknown, ms?: number): Promise<T> =>
+      client?.request<T>(method, params, ms) ?? Promise.reject(new RpcError('exited', `app-server not running, ${method} not sent`)),
+    respondError: (id, code, text) => client?.respondError(id, code, text),
+  }, { emit: log.append })
+
+  // Plan 13: Codex is unavailable when signed out or at a usage limit. A failed
+  // limits read alone leaves it ready, with no usage figures.
+  async function readAccount(c: Client): Promise<void> {
+    const [{ account }, usage] = await Promise.all([
+      c.request<GetAccountResponse>('account/read', {}),
+      c.request<GetAccountRateLimitsResponse>('account/rateLimits/read').catch((error: unknown) => void line(`no rate limits: ${message(error)}`)),
+    ])
+    const limits = usage?.rateLimits
+    const [top] = [limits?.primary, limits?.secondary].filter((w) => w != null).sort((a, b) => b.usedPercent - a.usedPercent)
+    const resetsAt = top?.resetsAt == null ? null : new Date(top.resetsAt * 1000).toISOString()
+    const limited = usage?.ordinaryUsageAllowed === false || limits?.rateLimitReachedType != null || (top?.usedPercent ?? 0) >= 100
+    const reason = account === null ? 'not signed in: run codex login' : limited ? `usage limit reached, resets at ${resetsAt ?? 'an unknown time'}` : null
+    const plan = limits?.planType ?? (account?.type === 'chatgpt' ? account.planType : null)
+    setCodex({ state: reason ? 'unavailable' : 'ready', reason, resetsAt, plan, usedPercent: top?.usedPercent ?? null, windowMins: top?.windowDurationMins ?? null })
+  }
+
+  async function spawnCodex(): Promise<Client> {
+    const next = createClient({
+      argv, log: line,
+      onNotification: (n) => sessions.onNotification(n),
+      onServerRequest: (request) => sessions.onServerRequest(request),
+      onExit: (info) => {
+        line(`app-server ${next.pid} exited (${info.error ?? info.signal ?? info.code}) ${info.stderr.slice(-1000)}`)
+        if (client === next) client = undefined
+        if (!stopping) setCodex({ ...BLANK, state: 'unavailable', reason: 'app-server exited; the next /health or /sessions restarts it' })
+      },
+    })
+    line(`app-server ${next.pid} started: ${argv.join(' ')}`)
+    const { userAgent } = await next.initialize(version).catch((error: unknown) => {
+      void next.close(500)
+      throw error
+    })
+    const seen = /\/(\d+\.\d+\.\d+[\w.+-]*)/.exec(userAgent)?.[1] ?? userAgent
+    if (codexVersion !== null && seen !== codexVersion) line(`warning: Codex changed from ${codexVersion} to ${seen}`)
+    codexVersion = seen
+    client = next
+    return next
+  }
+
+  // Concurrent callers share one start.
+  function ensure(refresh: boolean): Promise<void> {
+    const read = (c: Client) => readAccount(c).catch(down('could not read the Codex account'))
+    if (client !== undefined) return refresh ? read(client) : Promise.resolve()
+    starting ??= spawnCodex().then(read, down('codex app-server did not start')).finally(() => { starting = undefined })
+    return starting
+  }
+
+  // Interrupts running turns (5 s at most), closes the app-server, removes the socket and pid file, exits 0.
+  function shutdown(interrupt: boolean, why: string): void {
+    if (stopping) return
+    stopping = true
+    line(`shutting down: ${why}`)
+    const stops = sessions.list().filter((r) => interrupt && isLive(r))
+      .map((r) => sessions.stop(r.session_id).catch((error: unknown) => line(`could not interrupt ${r.session_id}: ${message(error)}`)))
+    void Promise.race([Promise.all(stops), sleep(5000)]).then(() => client?.close(1000)).finally(() => {
+      server.close()
+      server.closeAllConnections()
+      for (const file of [socket as string, pidFile]) rmSync(file, { force: true })
+      line('exited')
+      process.exit(0)
+    })
+  }
+
+  const server = createHttp({
+    version, log, sessions, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion,
+  })
+  await new Promise((resolve, reject) => server.once('error', reject).listen(socket, () => resolve(undefined)))
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => shutdown(true, signal))
+}
+
+run().catch((error: unknown) => {
+  process.stderr.write(`bridge: ${error instanceof Error ? error.stack : String(error)}\n`)
+  process.exit(1)
+})

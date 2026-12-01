@@ -86,6 +86,12 @@ function handle(message: Message): void {
       before.delete(method)
       return answer(id, { turn })
     }
+    case 'account/read':
+      return answer(id, { account: { type: 'chatgpt', email: null, planType: 'pro', workspaceName: null }, userId: null })
+    case 'account/rateLimits/read': {
+      const primary = { usedPercent: 2, windowDurationMins: 10080, resetsAt: 1_800_000_000 }
+      return answer(id, { ordinaryUsageAllowed: true, rateLimits: { primary, secondary: null, planType: 'pro', rateLimitReachedType: null } })
+    }
     case 'turn/steer':
       if (running.get(String(params.threadId)) === params.expectedTurnId) {
         return answer(id, { turnId: params.expectedTurnId })
