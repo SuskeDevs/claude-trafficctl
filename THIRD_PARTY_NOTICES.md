@@ -236,3 +236,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ```
+
+## Claude, Claude Code and OpenAI icons
+
+`assets/icons/claude-color.svg`, `claudecode.svg` and `openai.svg` come from @lobehub/icons (MIT licence, https://github.com/lobehub/lobe-icons; `openai.svg` from @lobehub/icons-static-svg 1.102.0). The marks belong to Anthropic (Claude, Claude Code) and OpenAI. They are used only to label which tool each node in the swarm graph is.
