@@ -122,6 +122,27 @@ test('the launcher starts a bridge that serves every route, and /shutdown interr
   assert.match(b.file('cx-2', 'events.jsonl'), /"type":"turn.completed","session_id":"cx-2".*"status":"interrupted"/)
 })
 
+test('an app-server exit ends the running turn for /wait, and the next send restarts it and resumes the thread', async (t) => {
+  const b = launch(t)
+  assert.equal((await b.call('POST', '/sessions', { owner: 'main', task: 'Keep going', cwd: '/work/repo' })).session.state, 'running')
+  const pids = () => [...b.file('bridge.log').matchAll(/app-server (\d+) started/g)].map((match) => Number(match[1]))
+  const [first] = pids()
+  assert.ok(first !== undefined && first > 0, 'the app-server pid is in the log') // a pid of 0 would signal this process group
+  const waiting = b.call('GET', '/wait?owner=main&timeout=5')
+  await sleep(100)
+  process.kill(first, 'SIGKILL')
+  const ended = await waiting
+  const error = { kind: 'app_server_exited', message: `app-server ${first} exited (SIGKILL)` }
+  assert.deepEqual([ended.reason, ended.sessions[0].state, ended.sessions[0].error], ['completed', 'failed', error])
+  assert.equal((await b.call('GET', '/health')).running, 0)
+  assert.deepEqual(await b.call('POST', '/sessions/cx-1/send', { caller: 'main', message: 'Carry on.' }), { status: 200, ok: true, delivered: 'new_turn', turnId: 'turn-1' })
+  assert.deepEqual([pids().length, (await b.call('GET', '/status?owner=main')).sessions[0].state], [2, 'running'])
+  assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true })
+  assert.ok(await gone(b.pid), 'the bridge exited')
+  const second = pids()[1]
+  assert.ok(second !== undefined && second > 0 && await gone(second), 'the second app-server exited')
+})
+
 test('with no /events poll, the orphan timer interrupts running turns and the bridge exits', async (t) => {
   const b = launch(t, { CODEX_SWARM_ORPHAN_MS: '600' })
   assert.equal((await b.call('POST', '/sessions', { owner: 'main', task: 'Keep going', cwd: '/work/repo' })).session.state, 'running')

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +46,7 @@ test('start opens a thread with the CLAUDE.md fallback and working rules, then a
     assert.deepEqual(thread?.config, { project_doc_fallback_filenames: ['CLAUDE.md'] });
     assert.deepEqual([thread?.approvalPolicy, thread?.sandbox, thread?.serviceName, thread?.cwd], ['on-request', 'workspace-write', 'codex_swarm', '/work/repo']);
     assert.match(String(thread?.developerInstructions), /Do not commit, push or change git settings[^]*5\. Any decision you need from the reviewer/);
+    assert.match(String(thread?.developerInstructions), /\n- Write and edit files with apply_patch, not shell commands, so your reviewer sees each change\.\n/);
     const [turn] = await sent('turn/start');
     assert.deepEqual([turn?.input, turn?.effort], [[{ type: 'text', text: 'Create hello.txt', text_elements: [] }], 'low']);
     const write = { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -194,4 +196,52 @@ test('a final answer that came before turn/start answered ends the turn 250 ms o
     assert.equal(sessions.report('cx-1')?.state, 'running');
     await sleep(300);
     assert.deepEqual([sessions.report('cx-1')?.state, events.at(-1)?.type, events.at(-1)?.inferred], ['completed', 'turn.completed', true]);
+});
+test('a replay of live run d shows its Codex subagent, finished, with its tokens in the total', async () => {
+    // Compiled, this file is bridge/dist/test/sessions.spec.js; the fixtures stay in bridge/test.
+    const fixture = readFileSync(new URL('../../test/fixtures/live-d-subagent.jsonl', import.meta.url), 'utf8');
+    const lines = fixture.trim().split('\n').map((text) => JSON.parse(text));
+    const reply = (method) => lines.find((line) => line.kind === 'reply' && line.method === method)?.result;
+    const events = [];
+    const sessions = createSessions({ request: async (method) => reply(method), respondError: () => { } }, { emit: (event) => events.push(event) });
+    await sessions.start({ ...task, task: 'Use one subagent to list the files' });
+    for (const { kind, method, params } of lines)
+        if (kind === 'notification')
+            sessions.onNotification({ method, params });
+    const report = sessions.report('cx-1');
+    const sub = { thread_id: '01a2334d-3a28-7a01-8ba5-a3bd7f6f0a2f', nickname: 'list_files', role: null, state: 'completed', model: 'gpt-6.2-sol', effort: 'low' };
+    assert.deepEqual([report?.state, report?.subagents, report?.tokens.total], ['completed', [sub], 38_886 + 53_726]);
+    const started = events.filter((event) => event.type === 'thread.started').map((event) => [event.thread_id, event.parent_thread_id, event.model]);
+    assert.deepEqual(started, [[sub.thread_id, report?.thread_id, 'gpt-6.2-sol']]);
+    assert.deepEqual(events.filter((event) => event.type === 'turn.completed').map((event) => event.thread_id), [sub.thread_id, report?.thread_id]);
+});
+test('an app-server exit fails the running session, and a later send resumes its thread on the next app-server', async (t) => {
+    const events = [];
+    const open = () => {
+        const next = createClient({ argv: [process.execPath, fake], onNotification: (n) => sessions.onNotification(n) });
+        t.after(() => next.close(200));
+        return next;
+    };
+    let client = open();
+    const sessions = createSessions({
+        request: (method, params, ms) => client.request(method, params, ms), respondError: () => { },
+    }, { emit: (event) => events.push(event) });
+    await sessions.start(task);
+    const spawned = { type: 'subAgentActivity', id: 'k1', kind: 'started', agentThreadId: 'sub-1', agentPath: '/root/check', model: 'gpt-fake', reasoningEffort: 'low' };
+    await client.request('fake/notify', { method: 'item/started', params: onRoot(spawned) });
+    await assert.rejects(client.request('fake/exit', { code: 1 })); // the request dies with the process
+    sessions.lost('app-server 7 exited (code 1)');
+    const error = { kind: 'app_server_exited', message: 'app-server 7 exited (code 1)' };
+    const report = sessions.report('cx-1');
+    assert.deepEqual([report?.state, report?.error, report?.subagents[0]?.state, sessions.health().running], ['failed', error, 'failed', 0]);
+    const ends = events.filter((event) => event.type === 'turn.completed').map((event) => [event.thread_id, event.status, event.error]);
+    assert.deepEqual(ends, [['sub-1', 'failed', error], ['thr-1', 'failed', error]]);
+    client = open();
+    assert.deepEqual(await sessions.send('cx-1', { message: 'Carry on.' }), { delivered: 'new_turn', turn_id: 'turn-1' });
+    assert.equal((await sessions.send('cx-1', { message: 'And test it.' })).delivered, 'steered');
+    const { messages } = await client.request('fake/received');
+    assert.deepEqual(messages.map((m) => m.method).filter((method) => !method.startsWith('fake/')), ['thread/resume', 'turn/start', 'turn/steer']);
+    const settings = { cwd: '/work/repo', model: 'gpt-fake', approvalPolicy: 'on-request', sandbox: 'workspace-write', config: { project_doc_fallback_filenames: ['CLAUDE.md'] } };
+    assert.deepEqual(messages[0]?.params, { threadId: 'thr-1', excludeTurns: true, ...settings });
+    assert.deepEqual([sessions.report('cx-1')?.state, sessions.report('cx-1')?.error], ['running', null]);
 });

@@ -94,11 +94,16 @@ async function run() {
             onNotification: (n) => sessions.onNotification(n),
             onServerRequest: (request) => sessions.onServerRequest(request),
             onExit: (info) => {
-                line(`app-server ${next.pid} exited (${info.error ?? info.signal ?? info.code}) ${info.stderr.slice(-1000)}`);
-                if (client === next)
+                const why = `app-server ${next.pid} exited (${info.error ?? info.signal ?? `code ${info.code}`})`;
+                line(`${why} ${info.stderr.slice(-1000)}`);
+                const serving = client === next; // one that failed its handshake never served a session
+                if (serving)
                     client = undefined;
-                if (!stopping)
-                    setCodex({ ...BLANK, state: 'unavailable', reason: 'app-server exited; the next /health or /sessions restarts it' });
+                if (stopping)
+                    return;
+                setCodex({ ...BLANK, state: 'unavailable', reason: 'app-server exited; the next /health or /sessions restarts it' });
+                if (serving)
+                    sessions.lost(why);
             },
         });
         line(`app-server ${next.pid} started: ${argv.join(' ')}`);

@@ -7,14 +7,17 @@ import type { Client } from './rpc.ts'
 import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
 import type { ServerRequest } from './protocol/ServerRequest.d.ts'
 import type {
-  FileUpdateChange, SandboxPolicy, Thread, ThreadItem, ThreadStartParams, ThreadStartResponse, TokenUsageBreakdown,
+  FileUpdateChange, SandboxPolicy, Thread, ThreadItem, ThreadResumeParams, ThreadStartParams, ThreadStartResponse, TokenUsageBreakdown,
   TurnError, TurnStartParams, TurnStartResponse, TurnStatus, TurnSteerParams, UserInput,
 } from './protocol/v2/index.d.ts'
 
 export type SessionState = 'running' | 'needs_approval' | 'needs_answer' | 'completed' | 'failed' | 'interrupted' | 'closed'
 export type Sandbox = 'workspace-write' | 'read-only'
 export type FileChanged = { path: string; kind: 'add' | 'update' | 'delete'; added: number; removed: number }
-export type Subagent = { thread_id: string; nickname: string | null; role: string | null; state: 'running' | 'completed' | 'failed' | 'interrupted' }
+export type Subagent = {
+  thread_id: string; nickname: string | null; role: string | null; state: 'running' | 'completed' | 'failed' | 'interrupted'
+  model: string | null; effort: string | null
+}
 export type ErrorInfo = { kind: string; message: string }
 export type Tokens = { input: number; cached_input: number; output: number; reasoning: number; total: number; context_window: number }
 // log_path is the file holding the turn's full final message, when the bridge saves one.
@@ -31,12 +34,14 @@ export type SessionError = Error & { code: 'bad_input' | 'not_found' }
 export type Sessions = ReturnType<typeof createSessions>
 
 const fail = (code: SessionError['code'], message: string): SessionError => Object.assign(new Error(message), { code })
+const FALLBACK = { project_doc_fallback_filenames: ['CLAUDE.md'] }
 const textInput = (text: string): UserInput[] => [{ type: 'text', text, text_elements: [] }]
 
 // developerInstructions on every thread (decision 27 b). The report is the five
 // parts of plans/codex-prompting-gpt-6-2-claude.md.
 export const WORKING_RULES = `You are working for a Claude Code agent, your reviewer, through the codex-swarm plugin.
 - Make changes only inside this folder. Reading a file elsewhere that your brief points to, such as a skill or a note, is fine. Do not commit, push or change git settings; your reviewer handles commits.
+- Write and edit files with apply_patch, not shell commands, so your reviewer sees each change.
 - The network is off unless your brief says it is allowed.
 - An action that needs approval pauses you until your reviewer answers. Prefer a route that needs none, and say what you left out because of it.
 - Finish with this report, written for someone who has not seen your progress notes:
@@ -61,6 +66,7 @@ type Session = {
   usage: Map<string, TokenUsageBreakdown> // thread id to its running total
   window: number | null
   collabs: Set<string> // collab tool calls on the root still open
+  resume?: true // the app-server holding the thread exited, so the next send resumes it first
 }
 
 function toError(error: TurnError | null | undefined): ErrorInfo {
@@ -68,8 +74,9 @@ function toError(error: TurnError | null | undefined): ErrorInfo {
   return { kind: typeof info === 'string' ? info : (info && Object.keys(info)[0]) || 'other', message: error?.message ?? 'the turn failed' }
 }
 
-// An add or delete may carry the whole file instead of a hunk (to be seen live
-// in slice 3); then every line counts.
+// An add's diff is the whole new file, with no hunk header and no + signs (seen
+// live, plan 4.5 row 6), so every line counts. A delete is taken to carry the
+// whole old file the same way; that is not seen live yet.
 function lineCounts({ kind, diff }: FileUpdateChange): { added: number; removed: number } {
   const lines = diff.replace(/\n$/, '').split('\n')
   const whole = diff === '' ? 0 : lines.length
@@ -164,15 +171,29 @@ export function createSessions(
     emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error })
   }
 
+  // A subagent joins its root's session, and its notifications route by its own thread id from then on.
+  function join(s: Session, parent: string, sub: Subagent): void {
+    if (byThread.has(sub.thread_id)) return
+    byThread.set(sub.thread_id, s)
+    s.subs.set(sub.thread_id, sub)
+    const { thread_id, nickname, role, model, effort } = sub
+    emit(s, 'thread.started', { thread_id, parent_thread_id: parent, nickname, role, model, effort })
+    scheduleInference(s)
+  }
+
   function attach(thread: Thread): void {
     const parent = spawnedFrom(thread)
     const s = parent === undefined ? undefined : byThread.get(parent)
-    if (s === undefined || byThread.has(thread.id)) return
-    const sub: Subagent = { thread_id: thread.id, nickname: thread.agentNickname ?? null, role: thread.agentRole ?? null, state: 'running' }
-    byThread.set(thread.id, s)
-    s.subs.set(thread.id, sub)
-    emit(s, 'thread.started', { thread_id: thread.id, parent_thread_id: parent, nickname: sub.nickname, role: sub.role })
-    scheduleInference(s)
+    if (s === undefined || parent === undefined) return
+    join(s, parent, { thread_id: thread.id, nickname: thread.agentNickname ?? null, role: thread.agentRole ?? null, state: 'running', model: null, effort: null })
+  }
+
+  // Codex 0.172 sends no thread/started for a subagent: it shows as a subAgentActivity
+  // item on its parent's thread, on item/started and again on item/completed (plan 4.5 row 10).
+  function adopt(s: Session, { threadId, item }: { threadId: string; item: ThreadItem }): void {
+    if (item.type !== 'subAgentActivity' || item.kind !== 'started') return
+    const nickname = item.agentPath.split('/').filter(Boolean).at(-1) ?? null
+    join(s, threadId, { thread_id: item.agentThreadId, nickname, role: null, state: 'running', model: item.model, effort: item.reasoningEffort })
   }
 
   function addFile(s: Session, change: FileUpdateChange): void {
@@ -193,6 +214,11 @@ export function createSessions(
     }
     if (item.type === 'collabAgentToolCall' && root) {
       s.collabs[done ? 'delete' : 'add'](item.id)
+      scheduleInference(s)
+    }
+    if (item.type === 'subAgentActivity' && item.kind === 'completed') {
+      const sub = s.subs.get(item.agentThreadId)
+      if (sub?.state === 'running') sub.state = 'completed' // unless its own turn/completed came first
       scheduleInference(s)
     }
     if (done && item.type === 'agentMessage' && root) {
@@ -265,7 +291,7 @@ export function createSessions(
     if (input.task.trim() === '' || !isAbsolute(input.cwd)) throw fail('bad_input', 'start needs a task and an absolute cwd')
     const params: ThreadStartParams = {
       cwd: input.cwd, model: input.model, serviceTier: input.serviceTier, approvalPolicy: 'on-request', sandbox, serviceName: 'codex_swarm',
-      config: { project_doc_fallback_filenames: ['CLAUDE.md'] }, developerInstructions: WORKING_RULES,
+      config: FALLBACK, developerInstructions: WORKING_RULES,
     }
     const response = await client.request<ThreadStartResponse>('thread/start', params)
     const r: Session['r'] = {
@@ -308,6 +334,14 @@ export function createSessions(
         s.finalAnswer = null
         return { delivered: 'steered', turn_id: s.r.turn_id }
       }
+    }
+    if (s.resume) {
+      // The new app-server loads the thread from disk. The thread's settings go again, since
+      // a resume takes the rest from Codex's own config.
+      const { thread_id: threadId, cwd, model, sandbox } = s.r
+      const params: ThreadResumeParams = { threadId, excludeTurns: true, cwd, model, approvalPolicy: 'on-request', sandbox, config: FALLBACK }
+      await client.request('thread/resume', params)
+      s.resume = undefined
     }
     await startTurn(s, input.message, input.model, input.effort)
     return { delivered: 'new_turn', turn_id: s.r.turn_id }
@@ -352,6 +386,21 @@ export function createSessions(
       return moved.map((s) => s.r.session_id)
     },
     health: () => ({ sessions: sessions.size, running: [...sessions.values()].filter((s) => !s.ended && s.r.state !== 'closed').length }),
+    // Plan 7.3: the app-server exited and its turns with it. Running turns end as failed, so
+    // /wait returns and the orphan timer stops counting them; each open session resumes on its next send.
+    lost(reason: string): void {
+      const error: ErrorInfo = { kind: 'app_server_exited', message: reason }
+      for (const s of sessions.values()) {
+        if (s.r.state === 'closed') continue
+        s.resume = true
+        s.flags.clear()
+        for (const sub of [...s.subs.values()].filter((sub) => sub.state === 'running')) {
+          sub.state = 'failed'
+          emit(s, 'turn.completed', { thread_id: sub.thread_id, turn_id: null, status: 'failed', inferred: true, error })
+        }
+        end(s, 'failed', error, true)
+      }
+    },
 
     // Wired to createClient's onNotification and onServerRequest.
     onNotification(n: ServerNotificationEnvelope): void {
@@ -359,6 +408,8 @@ export function createSessions(
       if (n.method === 'thread/started') return attach(n.params.thread)
       const threadId = (n.params as { threadId?: unknown } | undefined)?.threadId
       const s = typeof threadId === 'string' ? byThread.get(threadId) : undefined
+      // A subagent's start is not held either, for the same reason.
+      if (s !== undefined && (n.method === 'item/started' || n.method === 'item/completed')) adopt(s, n.params)
       if (s?.buffer !== undefined) s.buffer.push(n)
       else if (s !== undefined) reduce(s, n)
     },

@@ -110,6 +110,8 @@ function handle(message) {
         }
         case 'thread/unsubscribe':
             return answer(id, { status: 'unsubscribed' });
+        case 'thread/resume':
+            return answer(id, { thread: { id: params.threadId, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' });
         default:
             write({ error: { code: -32600, message: `Invalid request: unknown variant \`${method}\`` }, id });
     }
