@@ -1,10 +1,12 @@
 import type { Register } from 'claude-code'
 import { addAgentHooks, forgetBridge } from './agents'
 import { newGeneration, resume, shutdown } from './bridge-client'
+import { addCommandHooks, registerSwarmCommand } from './commands'
+import { applyClaudeDefault } from './defaults'
 import { addToolHooks, onBridgeEvents, registerTools } from './tools'
 
-// The plugin's one hooks module. Later slices wire the pane, the band and
-// /swarm from here.
+// The plugin's one hooks module. Later slices wire the pane and the band from
+// here, and add /swarm and /swarm stop to the /swarm command.
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
@@ -12,6 +14,9 @@ export const register: Register = (on, options) => {
     await newGeneration($)
     // Awaited, so the tools are listed by turn one; none when Codex will not run.
     await registerTools($)
+    // /swarm, and the manager agent type with the saved Claude default; failures go to the debug log.
+    await registerSwarmCommand($)
+    await applyClaudeDefault($)
     // Off the hook, so a slow /health does not hold the session's start. The
     // first tool call launches the bridge; this only takes up one already running.
     $.clock.after(0, async () => {
@@ -32,4 +37,5 @@ export const register: Register = (on, options) => {
 
   addToolHooks(on, options)
   addAgentHooks(on)
+  addCommandHooks(on)
 }

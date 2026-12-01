@@ -2,7 +2,8 @@
 // mcp__codex-swarm__<name>. The caller is the agent whose loop made the call
 // (`main` for the main conversation); the bridge checks it owns the session.
 // Every result is JSON text with `ok`, and a failure is { ok: false, error,
-// message } with the codes of plan 8. Slice 9a fills in model and effort.
+// message } with the codes of plan 8. The saved Codex default fills in what
+// start and a new turn leave out (plan 11.7).
 
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
 import { noteBridgeUp } from './agents'
@@ -10,6 +11,7 @@ import type { Approval } from './approvals'
 import { decideByPerson, setApprovalSeconds, watchApprovals } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
+import { codexSettings, getDefaults } from './defaults'
 import { ensureWorktree, validateStartPlace } from './worktree'
 
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
@@ -40,7 +42,7 @@ const SCHEMAS: Record<ToolName, Schema> = {
   start: object({
     task: { ...TEXT, description: 'The brief. Write it with the codex-swarm:codex-brief skill.' },
     name: { type: 'string', pattern: NAME, description: 'Label on the graph.' },
-    model: { type: 'string', description: 'Codex model id. Omit for the Codex config default.' },
+    model: { type: 'string', description: 'Codex model id. Omit for the saved default, then the Codex config.' },
     effort: EFFORT,
     cwd: { type: 'string', description: 'Absolute folder. Omit to use your own folder.' },
     worktree: { type: 'string', pattern: NAME, description: 'Create or reuse a git worktree of this name and run there. Do not pass cwd with it.' },
@@ -76,11 +78,13 @@ const DESCRIPTIONS: Record<ToolName, string> = {
     'or after timeout_s (default 270): then call it again. The result holds every watched session and your open approvals.',
   answer: 'Answer a Codex approval or question. approve or approve_for_session what your plan covers, naming that part in reason; ' +
     'deny what it rules out; escalate anything unclear, which asks the person. A question takes approve with answers.',
-  status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals. Never waits. ' +
+  status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals, and the defaults saved with /swarm default. Never waits. ' +
     'Give session_id for one session, or all for every Codex session in this Claude session.',
   stop: 'Stop a Codex session you own, or all of yours. interrupt ends the running turn and keeps the session for send; close also ends the session.',
 }
 
+/** Which of model and effort each session took from the saved default at start, by session id. */
+const fromDefault = new Map<string, ('model' | 'effort')[]>()
 const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
 const failure = (error: string, message: string, extra: object = {}): Failure => ({ ok: false, error, message, ...extra })
 const isLive = (r: Report): boolean => r.state === 'running' || r.state.startsWith('needs_')
@@ -185,21 +189,41 @@ async function start($: EngineInterface, ctx: Ctx, e: Input): Promise<Result> {
     for (const other of live.filter((r) => r.cwd === cwd && r.sandbox === 'workspace-write'))
       warnings.push(`another running Codex session, ${other.session_id}, writes in this folder`)
   }
-  // Slice 9a fills model, effort and serviceTier from the saved defaults here.
-  const { task, name = input.worktree, model, effort, network } = input
-  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, cwd, sandbox, network })
+  const settings = await codexSettings($, { model: input.model as string | undefined, effort: input.effort as string | undefined })
+  if (settings.warning !== undefined) warnings.push(settings.warning)
+  const { task, name = input.worktree, network } = input
+  const { model, effort, serviceTier } = settings
+  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, serviceTier, cwd, sandbox, network })
   if (!reply.ok) return fromReply(reply)
+  const started = (reply.session as Report | undefined)?.session_id
+  if (typeof started === 'string') fromDefault.set(started, settings.filled)
   return { ok: true, session: reply.session, worktree, warnings }
 }
 
 async function send($: EngineInterface, e: Input): Promise<Result> {
   const input = checked(SCHEMAS.send, e)
   if (input.ok === false) return input as Failure
-  // Slice 9a fills model and effort for a new turn here.
-  const { session_id, message, mode, model, effort } = input
+  const { session_id, message, mode } = input
+  const fill = await newTurnDefaults($, String(session_id), mode, input)
+  const [model, effort] = [input.model ?? fill.model, input.effort ?? fill.effort]
   const reply = await ask($, 'POST', `/sessions/${id(session_id)}/send`, { caller: caller(e), message, mode, model, effort })
   if (!reply.ok) return fromReply(reply)
   return { ok: true, session_id, delivered: reply.delivered, turn_id: reply.turnId }
+}
+
+/**
+ * A new turn takes the saved Codex default for what its session took from it
+ * at start, so a model or effort the starting call named stays. In auto mode
+ * the session is read first: a running turn is steered, and a steer takes neither.
+ */
+async function newTurnDefaults($: EngineInterface, sessionId: string, mode: unknown, given: Input): Promise<{ model?: string; effort?: string }> {
+  const took = mode === 'steer' ? [] : (fromDefault.get(sessionId) ?? []).filter((key) => given[key] === undefined)
+  const saved = took.length === 0 ? null : (await getDefaults($)).codex
+  const fill = { model: took.includes('model') ? saved?.model : undefined, effort: took.includes('effort') ? saved?.effort ?? undefined : undefined }
+  if (fill.model === undefined && fill.effort === undefined) return {}
+  if (mode === 'new_turn') return fill
+  const listed = await ask($, 'GET', '/status?all=true')
+  return listed.ok && sessionsOf(listed).some((r) => r.session_id === sessionId && !isLive(r)) ? fill : {}
 }
 
 /**
@@ -275,9 +299,8 @@ async function status($: EngineInterface, e: Input): Promise<Result> {
     approvals = approvals.filter((a) => a.session_id === one)
   }
   const c = (reply.codex ?? {}) as Record<string, unknown>
-  // Slice 9a adds the saved defaults to this result.
   const codex = { state: c.state, reason: c.reason ?? null, used_percent: c.usedPercent ?? null, resets_at: c.resetsAt ?? null, plan: c.plan ?? null }
-  return { ok: true, codex, sessions, approvals }
+  return { ok: true, codex, sessions, approvals, defaults: await getDefaults($) }
 }
 
 async function stop($: EngineInterface, e: Input): Promise<Result> {

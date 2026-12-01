@@ -13,8 +13,11 @@ export type Codex = {
   state: 'ready' | 'starting' | 'unavailable'; reason: string | null; resetsAt: string | null
   plan: string | null; usedPercent: number | null; windowMins: number | null
 }
+/** One model of Codex's model/list: the ids start takes, and the efforts and service tiers it offers. */
+export type ModelInfo = { id: string; model: string; hidden: boolean; efforts: string[]; tiers: string[] }
 export type Bridge = {
   version: string; log: Log; sessions: Sessions; approvals: Approvals; codex: () => Codex; codexVersion: () => string | null
+  models: () => Promise<ModelInfo[]> // every page of the app-server's model/list
   ensure: (refresh: boolean) => Promise<void> // starts the app-server if needed; refresh reads the account and limits again
   polled: () => void // an /events poll came in, for the idle and orphan timers
   shutdown: (interrupt: boolean, why: string) => void
@@ -83,6 +86,7 @@ export function createHttp(bridge: Bridge) {
       await bridge.ensure(true)
       return { version: bridge.version, pid: process.pid, codexVersion: bridge.codexVersion(), codex: bridge.codex(), running: sessions.health().running }
     },
+    'GET /models': async () => ({ models: await bridge.models() }),
     'POST /sessions': async (body) => {
       const [owner, task, cwd] = ['owner', 'task', 'cwd'].map((key) => field(body, key, true)) as [string, string, string]
       const [name, model, effort, serviceTier] = ['name', 'model', 'effort', 'serviceTier'].map((key) => field(body, key))

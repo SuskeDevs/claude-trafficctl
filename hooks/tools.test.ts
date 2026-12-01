@@ -186,7 +186,8 @@ test('status reads the caller\'s sessions, or all, or one by id', async ($, on) 
   const { w } = await boot($, on, (w) => (w.sessions = [row(1, 'a1'), row(2, 'main'), row(3, 'main', 'completed')]))
 
   const codex = { state: 'ready', reason: null, used_percent: null, resets_at: null, plan: null }
-  expect(await use($, 'status')).toEqual({ ok: true, codex, sessions: [row(2, 'main'), row(3, 'main', 'completed')], approvals: [] })
+  const defaults = { codex: null, claude: null }
+  expect(await use($, 'status')).toEqual({ ok: true, codex, sessions: [row(2, 'main'), row(3, 'main', 'completed')], approvals: [], defaults })
   expect((await use($, 'status', { all: true })).sessions).toHaveLength(3)
   expect((await use($, 'status', { session_id: 'cx-1' })).sessions).toEqual([row(1, 'a1')])
   expect(await use($, 'status', { session_id: 'cx-9' })).toEqual({ ok: false, error: 'not_found', message: 'no Codex session cx-9' })

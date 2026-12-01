@@ -162,6 +162,13 @@ export async function call($: EngineInterface, method: string, path: string, bod
   }
 }
 
+/** One request to this session's bridge only when it is already known to be up: never a launch, and undefined when none answers. */
+export async function callIfUp($: EngineInterface, method: string, path: string): Promise<Reply | undefined> {
+  const known = await read($, bridge)
+  if (known === null || known.sessionId !== (await $.session.id())) return undefined
+  return await request($, known.socketPath, method, path).catch(() => undefined)
+}
+
 let loopGeneration: number | undefined
 
 /**

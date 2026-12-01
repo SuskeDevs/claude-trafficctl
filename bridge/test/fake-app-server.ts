@@ -141,6 +141,15 @@ function handle(message: Message): void {
       setTimeout(() => notify('turn/completed', { threadId: params.threadId, turn }), 40)
       return answer(id, {})
     }
+    case 'model/list': {
+      // Two pages, so the bridge must follow nextCursor.
+      const model = (id: string, efforts: string[], tiers: string[], hidden = false) => ({
+        id, model: id, hidden, supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort, description: '' })),
+        serviceTiers: tiers.map((tier) => ({ id: tier, name: tier, description: '' })),
+      })
+      if (params.cursor == null) return answer(id, { data: [model('model-a', ['low', 'high'], ['fast'])], nextCursor: 'page-2' })
+      return answer(id, { data: [model('model-b', ['medium'], [], true)], nextCursor: null })
+    }
     case 'thread/unsubscribe':
       return answer(id, { status: 'unsubscribed' })
     case 'thread/resume':

@@ -65,6 +65,7 @@ export function createHttp(bridge) {
             await bridge.ensure(true);
             return { version: bridge.version, pid: process.pid, codexVersion: bridge.codexVersion(), codex: bridge.codex(), running: sessions.health().running };
         },
+        'GET /models': async () => ({ models: await bridge.models() }),
         'POST /sessions': async (body) => {
             const [owner, task, cwd] = ['owner', 'task', 'cwd'].map((key) => field(body, key, true));
             const [name, model, effort, serviceTier] = ['name', 'model', 'effort', 'serviceTier'].map((key) => field(body, key));

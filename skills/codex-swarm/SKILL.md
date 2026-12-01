@@ -28,7 +28,7 @@ The person decides the shape. If they did not say, use the lighter one that fits
 
 ## Defaults
 
-Call `status` before your first `start`. Its result carries the defaults the person saved with `/swarm default`.
+Call `status` before your first `start`. Its `defaults` field carries what the person saved with `/swarm default`: `codex` and `claude`, each null when nothing is saved.
 - **Codex.** If the person named no model or effort, leave `model` and `effort` out of `start` and `send`: the tool fills in the saved default, then Codex's own config. With no saved default, choose the effort with the codex-brief skill.
 - **Claude subagents for swarm work.** The workstream-manager type already carries the saved Claude default. For any other subagent you start for swarm work, pass the saved Claude model and effort on the Agent call unless the person named others. Leave unrelated subagents alone.
 

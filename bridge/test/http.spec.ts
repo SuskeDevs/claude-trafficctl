@@ -73,6 +73,10 @@ test('the launcher starts a bridge that serves every route, and /shutdown interr
   const bad = await b.call('POST', '/sessions', { owner: 'main', cwd: '/work/repo' })
   assert.deepEqual([bad.status, bad.ok, bad.error, bad.message], [400, false, 'bad_input', 'task must be a non-empty string'])
   assert.equal((await b.call('POST', '/sessions/cx-9/stop', { caller: 'main' })).error, 'not_found')
+  assert.deepEqual((await b.call('GET', '/models')).models, [
+    { id: 'model-a', model: 'model-a', hidden: false, efforts: ['low', 'high'], tiers: ['fast'] },
+    { id: 'model-b', model: 'model-b', hidden: true, efforts: ['medium'], tiers: [] },
+  ])
   const agents = [{ id: 'a-1', parentId: null }, { id: 'a-2', parentId: 'a-1' }, { id: 'a-3', parentId: 'a-1' }]
   assert.equal((await b.call('POST', '/agents', { agents })).ok, true)
   assert.equal((await b.call('POST', '/sessions/cx-1/send', { caller: 'a-3', message: 'hi' })).error, 'not_owner')

@@ -142,6 +142,22 @@ async function run() {
         starting ??= spawnCodex().then(read, down('codex app-server did not start')).finally(() => { starting = undefined; });
         return starting;
     }
+    // GET /models: what the saved Codex default is checked against (plan 11.7), hidden models included.
+    async function models() {
+        await ensure(false);
+        const found = [];
+        let cursor = null;
+        do {
+            if (client === undefined)
+                throw new RpcError('exited', `app-server not running, model/list not sent: ${codex.reason ?? 'no reason given'}`);
+            const page = await client.request('model/list', { cursor, includeHidden: true });
+            for (const m of page.data) {
+                found.push({ id: m.id, model: m.model, hidden: m.hidden, efforts: m.supportedReasoningEfforts.map((o) => o.reasoningEffort), tiers: m.serviceTiers.map((t) => t.id) });
+            }
+            cursor = page.nextCursor;
+        } while (cursor !== null && found.length < 1000);
+        return found;
+    }
     // Plan 7.3: no /events poll for 30 minutes with turns running means Claude Code
     // is gone, so the turns are interrupted; 15 minutes with nothing running is idle.
     const [idleMs, orphanMs] = [Number(process.env.CODEX_SWARM_IDLE_MS ?? 900_000), Number(process.env.CODEX_SWARM_ORPHAN_MS ?? 1_800_000)];
@@ -170,7 +186,7 @@ async function run() {
         });
     }
     const server = createHttp({
-        version, log, sessions, approvals, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
+        version, log, sessions, approvals, ensure, shutdown, models, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
     });
     await new Promise((resolve, reject) => server.once('error', reject).listen(socket, () => resolve(undefined)));
     for (const signal of ['SIGTERM', 'SIGINT'])
