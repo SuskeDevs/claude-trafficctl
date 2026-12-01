@@ -1,0 +1,118 @@
+import type { On } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import { bootBridge, CORE, posts } from './fake-bridge'
+
+const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
+type Surface = 'terminal' | 'desktop' | 'vscode' | 'mobile'
+const mount = ($: Engine, props: object = {}, surface: Surface = 'terminal') =>
+  $.ui.mount({ plugin: 'codex-swarm', surface, component: 'Pane', requestId: 'swarm', props: { ...PANE, ...props } as typeof PANE })
+const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
+const swarm = async ($: Engine, args: string) => (await $.command.run({ command: 'swarm', args, ...TYPED })).text
+const APPROVAL = {
+  approval_id: 'ap-1', session_id: 'cx-1', owner: 'main', from_subagent: null, kind: 'command', command: 'npm test', cwd: '/home/u/repo', reason: null,
+  files: [], questions: [], decisions: [], age_s: 3,
+}
+
+/** A session with main, one Claude agent, and a Codex session with a subagent and an open approval. */
+async function swarmOf($: Engine, on: On) {
+  const opens: Record<string, unknown>[] = []
+  const views: object[] = []
+  on('ui.open', (_, e) => (opens.push(e as unknown as Record<string, unknown>), { value: { isPlaced: true } }))
+  on('ui.view', (_, e) => (views.push(e), { value: {} }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  const b = await bootBridge($, on)
+  b.routes['GET /status'] = () => ({
+    sessions: [{ session_id: 'cx-1', thread_id: 't-root', state: 'running', final_message: 'Refactored the token check.\n\nTests pass.', log_path: '/logs/cx-1.md' }],
+    approvals: [APPROVAL],
+  })
+  await $.agent.spawn({
+    tool_use_id: 't', prompt: 'p', description: 'auth manager', subagentType: 'general-purpose', provider: CORE, parentModel: 'm', background: false, fork: false,
+  })
+  b.emit([
+    { type: 'session.started', session_id: 'cx-1', thread_id: 't-root', owner: 'main', name: 'auth-refactor', model: 'gpt-x', effort: 'low', cwd: '/home/u/repo' },
+    { type: 'turn.started', session_id: 'cx-1', thread_id: 't-root' },
+    { type: 'thread.started', session_id: 'cx-1', thread_id: 't-sub', parent_thread_id: 't-root', nickname: 'mapper', role: 'explorer', model: 'gpt-x', effort: 'low' },
+    { type: 'approval.opened', session_id: 'cx-1', thread_id: 't-root', approval_id: 'ap-1' },
+  ])
+  await b.clock.advance(500)
+  return { b, opens, views }
+}
+
+test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotkey per node', async ($, on) => {
+  await swarmOf($, on)
+  let ui = await mount($)
+  expect((await ui.find({ type: 'Text', text: /^Swarm/ }))?.text).toBe('Swarm  3 working · 1 approval · 0 done')
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 42, rows: 16 })
+  expect(await ui.find({ type: 'Text', text: /└─/ })).toBeUndefined()
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.slice(0, 4).map((b) => [b.key, b.props.hotkey])).toEqual([['main', '1'], ['a:a1', '2'], ['c:t-root', '3'], ['c:t-sub', '4']])
+  await ui.unmount()
+
+  ui = await mount($, { bodyColumns: 30 })
+  expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+  expect((await ui.findAll({ type: 'Text', text: /─ / })).map((t) => t.text))
+    .toEqual(['├─ ✻ ● auth manager  m', '└─ ✾ ! auth-refactor  gpt-x low', '   └─ ✾ ○ mapper  gpt-x low'])
+  await ui.unmount()
+
+  // Inline: the header and the text tree, no list.
+  ui = await mount($, { placement: 'inline' })
+  expect([await ui.find({ type: 'Raster' }), await ui.find({ type: 'Button' })]).toEqual([undefined, undefined])
+  expect((await ui.find({ type: 'Text', text: /mapper/ }))?.text).toBe('   └─ ✾ ○ mapper  gpt-x low')
+  await ui.unmount()
+
+  // Other surfaces keep the header, list and detail, and say their drawing comes later.
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    ui = await mount($, {}, surface)
+    expect(await ui.find({ type: 'Text', text: 'The drawing for this surface arrives in slice 13' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('pressing a node shows its read-only detail: a transcript button for a Claude agent, the resume line for Codex', async ($, on) => {
+  const { views } = await swarmOf($, on)
+  const ui = await mount($)
+  expect((await ui.find({ type: 'Text', text: /Main session/ }))?.text).toBe('main · Main session · idle')
+
+  await ui.press({ key: 'c:t-root' })
+  const text = async (pattern: RegExp) => (await ui.find({ type: 'Text', text: pattern }))?.text
+  expect(await text(/Codex session ·/)).toBe('auth-refactor · Codex session · working')
+  expect(await text(/^Resume/)).toBe('Resume       codex resume t-root')
+  expect(await text(/^Last message/)).toBe('Last message Refactored the token check.')
+  expect(await text(/^Approval/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
+  expect(await text(/^Owner/)).toBe('Owner        main')
+  expect(await ui.find({ type: 'Button', key: 'transcript' })).toBeUndefined()
+
+  await ui.press({ key: 'a:a1' })
+  expect(await text(/Claude subagent ·/)).toBe('auth manager · Claude subagent · working')
+  expect(await ui.find({ type: 'Text', text: /codex resume/ })).toBeUndefined()
+  await ui.press({ key: 'transcript' })
+  expect(views).toEqual([{ agentId: 'a1' }])
+  // Nothing in the pane answers an approval or sends to an agent.
+  expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['transcript'])
+  await ui.unmount()
+})
+
+test('the pane opens by itself once, as the first agent starts; /swarm opens it with focus', async ($, on) => {
+  on('tool.call', { tool: 'Agent' }, () => ({ result: 'done' }))
+  const { opens } = await swarmOf($, on)
+  expect(opens).toHaveLength(0)
+  for (const description of ['one', 'two']) await $.tool.call({ tool: 'Agent', description, prompt: 'p', subagent_type: 'general-purpose' })
+  expect(opens).toHaveLength(1)
+  expect(opens[0]).toMatchObject({ id: 'swarm', rows: 14, columns: 64 })
+  expect(opens[0]!.focus).toBeUndefined()
+  expect(await swarm($, '')).toBe('Opened the Swarm pane.')
+  expect(opens[1]).toMatchObject({ id: 'swarm', focus: true })
+})
+
+test('/swarm stop interrupts the running Codex sessions only, as main', async ($, on) => {
+  const { b } = await swarmOf($, on)
+  b.routes['GET /status'] = () => ({
+    sessions: [{ session_id: 'cx-1', state: 'running' }, { session_id: 'cx-2', state: 'completed' }, { session_id: 'cx-3', state: 'needs_approval' }],
+  })
+  expect(await swarm($, 'stop')).toBe('Interrupted 2 Codex sessions.')
+  const stop = { caller: 'main', mode: 'interrupt' }
+  expect([posts(b, '/sessions/cx-1/stop'), posts(b, '/sessions/cx-2/stop'), posts(b, '/sessions/cx-3/stop')]).toEqual([[stop], [], [stop]])
+  b.routes['GET /status'] = () => ({ sessions: [{ session_id: 'cx-2', state: 'completed' }] })
+  expect(await swarm($, 'stop')).toBe('No Codex session is running.')
+})

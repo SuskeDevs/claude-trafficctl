@@ -1,0 +1,190 @@
+// The Swarm pane (plan 11.1 and 11.4). On the terminal: a header with the
+// counts, Codex usage and the saved defaults; the graph as a Raster of
+// box-drawing characters from 44 columns, a text tree below that and in the
+// inline seat; the node list as Buttons with hotkeys, which is the picker; and
+// the picked node's details. Read-only: nothing here sends text to an agent or
+// answers an approval. The other surfaces get their drawing in slice 13.
+
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, On, ThemeKey } from 'claude-code'
+import type { Graph, GraphNode } from '../types'
+import type { Approval } from './approvals'
+import { describe } from './approvals'
+import { callIfUp } from './bridge-client'
+import { getDefaults } from './defaults'
+import { RASTER_BOX, rasterCells } from './draw-raster'
+import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, oneLine, textTree, treeRows } from './draw-text'
+import { isLive, readGraph } from './graph'
+import { layout } from './layout'
+
+export const PANE = 'swarm'
+// rows is what the inline seat asks for, columns what the dock asks for.
+const OPEN = { id: PANE, title: 'Swarm', rows: 14, columns: 64 } as const
+const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
+const RASTER_FROM = 44
+const PLACEHOLDER = 'The drawing for this surface arrives in slice 13'
+const selected = atom({ plugin: 'codex-swarm', key: 'selected' } as const, 'main')
+const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as const, false)
+/** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
+let fullscreen: boolean | undefined
+
+type Report = { thread_id: string; final_message: string | null; log_path: string | null }
+
+const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
+
+function statusKey(n: GraphNode): ThemeKey {
+  if (n.approvals > 0 || n.status === 'needs-approval' || n.status === 'needs-answer') return 'warning'
+  if (n.status === 'done') return 'success'
+  if (n.status === 'failed') return 'error'
+  return n.status === 'working' ? (isCodex(n) ? 'suggestion' : 'claude') : 'inactive'
+}
+
+function counts(g: Graph): string {
+  const of = (test: (n: GraphNode) => boolean): number => g.nodes.filter(test).length
+  const [working, done, failed, approvals] = [of((n) => isLive(n.status)), of((n) => n.status === 'done'), of((n) => n.status === 'failed'), g.approvals.length]
+  return [`${working} working`, `${approvals} approval${approvals === 1 ? '' : 's'}`, `${done} done`, ...(failed > 0 ? [`${failed} failed`] : [])].join(' · ')
+}
+
+const usage = (g: Graph): string =>
+  g.codex === 'unavailable' ? 'Codex unavailable' : g.usedPercent === undefined ? '' : `Codex usage ${Math.round(g.usedPercent)}%`
+
+async function defaultsLine($: EngineInterface): Promise<string> {
+  const { codex, claude } = await getDefaults($)
+  const parts = [codex && `Codex ${[codex.model, codex.effort, codex.tier].filter(Boolean).join(' ')}`, claude && `Claude ${[claude.model, claude.effort].filter(Boolean).join(' ')}`]
+  const saved = parts.filter((part): part is string => typeof part === 'string')
+  return saved.length === 0 ? '' : `Defaults: ${saved.join('; ')}`
+}
+
+const two = (n: number): string => String(n).padStart(2, '0')
+const elapsed = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m` : `${Math.floor(s / 60)}m ${two(s % 60)}s`
+}
+const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+
+/** The picked node's rows, label and value. A Codex node's last message and open approvals come from the bridge when it is up. */
+async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[string, string][]> {
+  const label = (id: string | undefined): string | undefined => g.nodes.find((m) => m.id === id)?.label ?? id
+  const now = await $.clock.now()
+  const rows: [string, string | undefined][] = [
+    ['Role', n.role], ['Model', n.model], ['Effort', n.effort],
+    n.kind === 'codex' ? ['Owner', n.owner === undefined || n.owner === 'main' ? 'main' : label(`a:${n.owner}`)] : ['Started by', label(n.parentId)],
+    ['Folder', n.cwd],
+    ['Tokens', n.tokens === undefined ? undefined : tokens(n.tokens) + (n.contextWindow ? ` of ${tokens(n.contextWindow)}` : '')],
+    ['Elapsed', n.startedAt > 0 ? elapsed((n.endedAt ?? now) - n.startedAt) : undefined],
+    ['Activity', n.activity],
+  ]
+  const open = g.approvals.filter((a) => a.nodeId === n.id).map((a) => a.id)
+  if (isCodex(n)) {
+    const status = await callIfUp($, 'GET', '/status?all=true')
+    const report = ((status?.sessions ?? []) as Report[]).find((r) => n.kind === 'codex' && `c:${r.thread_id}` === n.id)
+    const lines = (report?.final_message ?? '').split('\n').filter((line) => line.trim() !== '').slice(0, 3)
+    lines.forEach((line, i) => rows.push([i === 0 ? 'Last message' : '', line]))
+    const asked = ((status?.approvals ?? []) as Approval[]).filter((a) => open.includes(a.approval_id))
+    if (status === undefined && open.length > 0) rows.push(['Approvals', `${open.length} open`])
+    for (const a of asked) rows.push(['Approval', describe(a)])
+    rows.push(['Log', report?.log_path ?? undefined])
+  }
+  return rows.filter((row): row is [string, string] => row[1] !== undefined && row[1] !== '')
+}
+
+async function viewTranscript($: EngineInterface, agentId: string): Promise<void> {
+  const shown = await $.ui.view({ agentId })
+  if (shown.deny !== undefined) $.ui.toast(`No transcript to show: ${shown.deny}`)
+}
+
+/** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. */
+export async function openPane($: EngineInterface): Promise<string> {
+  const opened = await $.ui.open({ ...OPEN, focus: true })
+  return opened.isPlaced ? 'Opened the Swarm pane.' : `The Swarm pane is open but not drawn yet: ${opened.reason}`
+}
+
+/**
+ * The first subagent or Codex session of the session opens the pane, unasked:
+ * the engine places it from 144 columns. Not on the terminal's main screen,
+ * where it would sit over the prompt rather than beside the transcript.
+ */
+export async function autoOpenPane($: EngineInterface): Promise<void> {
+  try {
+    if (fullscreen === false || (await read($, autoOpened))) return
+    await update($, autoOpened, () => true)
+    const opened = await $.ui.open(OPEN)
+    if (!opened.isPlaced) $.ui.log(`the Swarm pane waits to be drawn: ${opened.reason}`, { to: 'debug' })
+  } catch (err) {
+    $.ui.log(`opening the Swarm pane failed: ${String(err)}`, { to: 'debug' })
+  }
+}
+
+/** At session.end: the next session's first agent opens the pane again. */
+export async function resetPane($: EngineInterface): Promise<void> {
+  await update($, autoOpened, () => false)
+}
+
+export function addPaneHooks(on: On): void {
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    if (e.viewport?.isFullscreen !== undefined) fullscreen = e.viewport.isFullscreen
+    return next(e)
+  })
+
+  // A subagent or a Codex session is about to start. (The graph's writes come from a timer,
+  // which a plugin's own hooks do not hear, and the agent.spawn hook is agents.ts's.)
+  on('tool.call', { tool: ['Agent', 'mcp__codex-swarm__start'] }, async ($, e, next) => {
+    await autoOpenPane($)
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const g = await readGraph($)
+    const picked = await read($, selected)
+    const node = g.nodes.find((n) => n.id === picked) ?? g.nodes[0]
+    const use = usage(g)
+    const header = (
+      <Text wrap="truncate-end">
+        <Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g)}</Text>{use === '' ? '' : <Text color="suggestion">{`  ${use}`}</Text>}
+      </Text>
+    )
+    const tree = textTree(g.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
+    let drawing = [<Text dimColor>{PLACEHOLDER}</Text>]
+    if (e.surface === 'terminal') {
+      if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
+      if (e.props.bodyColumns < RASTER_FROM) drawing = tree
+      else {
+        const { Raster } = $.ui.resolve(e)
+        const r = rasterCells(layout(g.nodes, e.props.bodyColumns, RASTER_BOX), g.nodes, node?.id)
+        drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
+      }
+    } else if (e.props.placement === 'widget') return <Box flexDirection="column">{header}{drawing}</Box>
+
+    const defaults = await defaultsLine($)
+    const list = treeRows(g.nodes).map(({ node: n, depth }, i) => (
+      <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
+        {'  '.repeat(depth)}<Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>
+        {' '}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
+        {' '}<Text dimColor>{STATUS_LABEL[n.status]}</Text>
+      </Button>
+    ))
+    const detail = node === undefined ? [] : [
+      <Text wrap="truncate-end">
+        <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>
+        {' · '}<Text color={statusKey(node)}>{STATUS_LABEL[node.status]}</Text>
+      </Text>,
+      ...(await details($, g, node)).map(([key, value]) => <Text wrap="truncate-end"><Text dimColor>{key.padEnd(13)}</Text>{oneLine(value)}</Text>),
+      ...(node.kind === 'claude' ? [<Button key="transcript" onPress={() => viewTranscript($, node.id.slice(2))}>View transcript</Button>] : []),
+      ...(node.kind === 'codex' ? [
+        <Text><Text dimColor>{'Resume'.padEnd(13)}</Text>{`codex resume ${node.id.slice(2)}`}</Text>,
+        <Button key="copy-resume" onPress={(press) => $.ui.copy({ text: `codex resume ${node.id.slice(2)}`, surface: press.surface })}>Copy</Button>,
+      ] : []),
+      <Text dimColor>Read-only: agents take instructions from the agent above them, not from this pane.</Text>,
+    ]
+    return (
+      <Box flexDirection="column">
+        {header}
+        {defaults !== '' && <Text dimColor wrap="truncate-end">{defaults}</Text>}
+        <Box flexDirection="column" marginTop={1}>{drawing}</Box>
+        <Box flexDirection="column" marginTop={1}>{list}</Box>
+        <Box flexDirection="column" marginTop={1}>{detail}</Box>
+      </Box>
+    )
+  })
+}

@@ -25,7 +25,7 @@ const timers = new Map<string, { cancel: () => void }>()
 let seconds = 120
 
 /** What Codex asks for, in one sentence for the dialog. */
-function describe(a: Approval): string {
+export function describe(a: Approval): string {
   const what = a.kind === 'command' ? `run \`${a.command ?? 'a command'}\`${a.cwd ? ` in ${a.cwd}` : ''}`
     : a.kind === 'file_change' ? `change ${a.files.length > 0 ? a.files.map((f) => f.path).join(', ') : 'files'}`
     : 'have wider permissions'

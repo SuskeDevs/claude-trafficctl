@@ -70,6 +70,10 @@ declare module 'claude-code' {
       /** The pid of the bridge whose version mismatch was shown, so the toast shows once. */
       versionWarnedPid: number
       graph: Shaped<Graph>
+      /** The node picked in the Swarm pane's list, by id; main until one is picked. */
+      selected: string
+      /** Whether the Swarm pane has opened by itself this session, at the first subagent or Codex session. */
+      paneAutoOpened: boolean
     }
   }
 }

@@ -1,11 +1,15 @@
-// The /swarm command (plan 11.6). It answers the `default` forms of 11.7 for
-// now; slice 12 adds /swarm and /swarm stop to the same command.
+// The /swarm command (plan 11.6): /swarm opens the pane, /swarm stop interrupts
+// every running Codex session of this Claude session, and the `default` forms
+// show and set the saved defaults of 11.7.
 
 import type { EngineInterface, On } from 'claude-code'
+import { call, callIfUp } from './bridge-client'
 import type { Defaults } from './defaults'
 import { getDefaults, resetDefaults, setDefault } from './defaults'
+import { openPane } from './pane'
 
-export const USAGE = 'Usage: /swarm default, /swarm default codex <model> [effort] [tier], /swarm default claude <model> [effort], /swarm default reset [codex|claude]'
+export const USAGE = 'Usage: /swarm, /swarm stop, /swarm default, /swarm default codex <model> [effort] [tier], /swarm default claude <model> [effort], ' +
+  '/swarm default reset [codex|claude]'
 
 const settings = (model: string, effort: string | null, tier: string | null = null): string =>
   [model, effort === null ? '' : `effort ${effort}`, tier === null ? '' : `tier ${tier}`].filter(Boolean).join(', ')
@@ -19,9 +23,29 @@ export function describeDefaults({ codex, claude }: Defaults): string {
   ].join('\n')
 }
 
+/**
+ * /swarm stop: interrupts each running Codex session as main, which may stop any
+ * of them. Reads the list only from a bridge already up, so it never launches one.
+ */
+async function stopAll($: EngineInterface): Promise<string> {
+  const listed = await callIfUp($, 'GET', '/status?all=true')
+  const sessions = (Array.isArray(listed?.sessions) ? listed.sessions : []) as { session_id: string; state: string }[]
+  const running = sessions.filter((s) => s.state === 'running' || s.state.startsWith('needs_'))
+  if (running.length === 0) return 'No Codex session is running.'
+  const failed: string[] = []
+  for (const s of running) {
+    const reply = await call($, 'POST', `/sessions/${encodeURIComponent(s.session_id)}/stop`, { caller: 'main', mode: 'interrupt' })
+    if (!reply.ok) failed.push(`${s.session_id} (${reply.message ?? reply.error})`)
+  }
+  const n = running.length - failed.length
+  return `Interrupted ${n} Codex session${n === 1 ? '' : 's'}.${failed.length > 0 ? ` Not interrupted: ${failed.join(', ')}.` : ''}`
+}
+
 /** One /swarm run: everything after the name in, the output text back. */
 export async function runSwarm($: EngineInterface, args: string): Promise<string> {
   const [verb, which, ...rest] = args.split(/\s+/).filter(Boolean)
+  if (verb === undefined) return await openPane($)
+  if (verb === 'stop' && which === undefined) return await stopAll($)
   if (verb !== 'default') return USAGE
   if (which === undefined) return describeDefaults(await getDefaults($))
   if (which === 'reset' && rest.length <= 1 && [undefined, 'codex', 'claude'].includes(rest[0])) {
@@ -39,7 +63,10 @@ export async function runSwarm($: EngineInterface, args: string): Promise<string
 
 /** At session.start. A failure is logged and leaves the session's start alone. */
 export async function registerSwarmCommand($: EngineInterface): Promise<void> {
-  await $.command.register({ name: 'swarm', description: 'Show or set the saved Codex and Claude defaults for Codex swarm work', argumentHint: 'default [codex|claude|reset] ...', immediate: true })
+  await $.command.register({
+    name: 'swarm', description: 'Open the Swarm pane, interrupt every running Codex session, or show and set the saved Codex and Claude defaults',
+    argumentHint: '[stop | default [codex|claude|reset] ...]', immediate: true,
+  })
     .catch((err: unknown) => $.ui.log(`registering /swarm failed: ${String(err)}`, { to: 'debug' }))
 }
 

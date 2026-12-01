@@ -5,10 +5,10 @@ import { newGeneration, resume, shutdown } from './bridge-client'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
 import { addGraphHooks, resetGraph, resumeGraph } from './graph'
+import { addPaneHooks, resetPane } from './pane'
 import { addToolHooks, onBridgeEvents, onBridgeSnapshot, registerTools } from './tools'
 
-// The plugin's one hooks module. Later slices wire the pane from here, and add
-// /swarm and /swarm stop to the /swarm command.
+// The plugin's one hooks module.
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
@@ -37,6 +37,7 @@ export const register: Register = (on, options) => {
     await shutdown($)
     forgetBridge()
     await resetGraph($)
+    await resetPane($)
     return next(e)
   })
 
@@ -45,4 +46,5 @@ export const register: Register = (on, options) => {
   addCommandHooks(on)
   addGraphHooks(on)
   addBandHook(on)
+  addPaneHooks(on)
 }

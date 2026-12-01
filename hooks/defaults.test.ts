@@ -75,7 +75,7 @@ test('/swarm default sets, shows and resets each default, and launches no bridge
   expect(await swarm($, 'default reset codex')).toBe('Cleared the Codex default.')
   expect(await swarm($, 'default')).toBe("Codex: none saved, so Codex's own config applies.\nClaude subagents for swarm work: opus, effort xhigh.")
   expect(await swarm($, 'default reset')).toBe('Cleared both defaults.')
-  for (const args of ['', 'stop', 'default codex', 'default claude opus high fast', 'default reset all', 'default other model-a'])
+  for (const args of ['stop now', 'default codex', 'default claude opus high fast', 'default reset all', 'default other model-a'])
     expect(await swarm($, args)).toBe(USAGE)
   expect(w.store.get('defaults')).toEqual({ version: 1, codex: null, claude: null })
   expect([w.runs, w.fetches]).toEqual([['codex --version'], ['GET /health']])
