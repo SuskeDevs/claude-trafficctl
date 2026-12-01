@@ -17,6 +17,10 @@ const as = (decision: Decision, reason = 'The plan covers it.', answers?: unknow
 const ask = (method: string, params: object, id: number | string = 1) => ({ id, method, params: { threadId: 'thr-1', turnId: 't', itemId: 'i', ...params } }) as ServerRequest
 const command = 'item/commandExecution/requestApproval'
 type Event = { type: string; [field: string]: unknown }
+type Line = { kind: string; method?: string; params?: unknown; result?: unknown; id?: number }
+// Compiled, this file is bridge/dist/test/approvals.spec.js; the fixtures stay in bridge/test.
+const fixture = (run: string): Line[] =>
+  readFileSync(new URL(`../../test/fixtures/live-${run}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map((text) => JSON.parse(text) as Line)
 
 // Approvals on their own, with what they send to Codex and steer recorded.
 function bare() {
@@ -36,7 +40,7 @@ test('each kind of request becomes an Approval, and each decision the response C
   const network = { host: 'example.com', protocol: 'https' }
   const a1 = approvals.open(ask(command, { kind: 'command', command: 'curl x', cwd: '/r', reason: 'net', networkApprovalContext: network, availableDecisions: offered }), 'cx-1')
   assert.deepEqual([a1?.approval_id, a1?.kind, a1?.command, a1?.cwd, a1?.reason, a1?.network, a1?.owner, a1?.from_subagent], ['ap-1', 'command', 'curl x', '/r', 'net', network, 'a-1', null])
-  assert.deepEqual([a1?.decisions, a1?.opened_at, a1?.delivered_at, a1?.age_s], [['approve', 'approve_for_session', 'deny', 'escalate'], new Date(5_000).toISOString(), null, 0])
+  assert.deepEqual([a1?.decisions, a1?.opened_at, a1?.delivered_at, a1?.age_s], [['approve', 'deny', 'escalate'], new Date(5_000).toISOString(), null, 0])
   const item = { type: 'fileChange', id: 'f1', changes: [{ path: '/r/a.ts', kind: { type: 'update', move_path: null }, diff: '' }], status: 'inProgress' }
   approvals.onNotification({ method: 'item/started', params: { threadId: 'thr-1', turnId: 't', item } } as Note)
   const a2 = approvals.open(ask('item/fileChange/requestApproval', { itemId: 'f1', reason: 'write' }, 2), 'cx-1')
@@ -46,7 +50,7 @@ test('each kind of request becomes an Approval, and each decision the response C
   const questions = [{ id: 'q1', header: 'Pick', question: 'Which?', isOther: false, isSecret: false, options: [{ label: 'A', description: '' }] }]
   const a6 = approvals.open(ask('item/tool/requestUserInput', { questions, isBlocking: true }, 6), 'cx-1')
   assert.deepEqual([a6?.questions, a6?.decisions], [[{ id: 'q1', header: 'Pick', question: 'Which?', options: ['A'] }], ['approve', 'escalate']])
-  assert.deepEqual(approvals.open(ask(command, { kind: 'command', availableDecisions: ['accept', 'decline'] }, 7), 'cx-1')?.decisions, ['approve', 'deny', 'escalate'])
+  assert.deepEqual(approvals.open(ask(command, { kind: 'command', availableDecisions: ['accept', 'acceptForSession', 'decline'] }, 7), 'cx-1')?.decisions, ['approve', 'approve_for_session', 'deny', 'escalate'])
   assert.equal(events.filter((event) => event.type === 'approval.opened').length, 7)
 
   for (const [id, wrong] of [['ap-1', as('escalate')], ['ap-6', as('deny')], ['ap-6', as('approve', 'x', { q2: ['A'] })]] as const) {
@@ -55,13 +59,37 @@ test('each kind of request becomes an Approval, and each decision the response C
   const answers = [as('approve_for_session'), as('approve_for_session'), as('approve'), as('approve_for_session'), as('deny', 'Stay offline.'), as('approve', 'x', { q1: ['A'] }), as('approve_for_session')]
   const applied = []
   for (const [i, input] of answers.entries()) applied.push((await approvals.answer(`ap-${i + 1}`, input)).applied)
-  assert.deepEqual(applied, ['acceptWithExecpolicyAmendment', 'acceptForSession', 'accept', 'acceptForSession', 'decline', 'answered', 'accept'])
+  assert.deepEqual(applied, ['accept', 'acceptForSession', 'accept', 'acceptForSession', 'decline', 'answered', 'acceptForSession'])
   const granted = { network: { enabled: true } }
   assert.deepEqual(sent, [
-    [1, { decision: offered[1] }], [2, { decision: 'acceptForSession' }], [3, { permissions: granted, scope: 'turn' }], [4, { permissions: granted, scope: 'session' }],
-    [5, { permissions: {}, scope: 'turn' }], [6, { answers: { q1: { answers: ['A'] } } }], [7, { decision: 'accept' }],
+    [1, { decision: 'accept' }], [2, { decision: 'acceptForSession' }], [3, { permissions: granted, scope: 'turn' }], [4, { permissions: granted, scope: 'session' }],
+    [5, { permissions: {}, scope: 'turn' }], [6, { answers: { q1: { answers: ['A'] } } }], [7, { decision: 'acceptForSession' }],
   ])
   assert.deepEqual([steers, approvals.all()], [[['cx-1', 'Denied: Stay offline.']], []])
+})
+
+// An execpolicy amendment made Codex save permanent rules in its own config (plan 18, slice 15 finding 4).
+test('approve_for_session is acceptForSession only when Codex offers it, else a one-time accept with a note, and never an amendment', async () => {
+  const { approvals, sent } = bare()
+  const once = 'Codex offered no session-wide approval, so this was approved once.'
+  const amend = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'view', 'ms', 'version'] } }
+  const network = { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'registry.example', action: 'allow' } } }
+  // The live requests of runs c and e listed accept, an execpolicy amendment and cancel (plan 4.5 row 9).
+  const live = ['c-network-declined', 'e-subagent-approval'].map((run) => fixture(run).find((line) => line.kind === 'server_request')?.params as object)
+  const fileChange = 'item/fileChange/requestApproval'
+  const cases: [string, object, boolean][] = [
+    [command, live[0] ?? {}, false], [command, live[1] ?? {}, false], [command, { availableDecisions: ['accept', network, 'cancel'] }, false],
+    [fileChange, { availableDecisions: ['accept', 'decline'] }, false], [command, { availableDecisions: ['accept', 'acceptForSession', amend, 'cancel'] }, true],
+    [command, { availableDecisions: null }, true], [fileChange, {}, true],
+  ]
+  for (const [i, [method, params, offered]] of cases.entries()) {
+    const approval = approvals.open(ask(method, { ...params, threadId: 'thr-1' }, i), 'cx-1')
+    assert.equal(approval?.decisions.includes('approve_for_session'), offered, `case ${i}`)
+    const done = await approvals.answer(approval?.approval_id ?? '', as('approve_for_session'))
+    const pick = offered ? 'acceptForSession' : 'accept'
+    assert.deepEqual([done.applied, done.note, sent.at(-1)], [pick, offered ? undefined : once, [i, { decision: pick }]], `case ${i}`)
+  }
+  assert.ok(!JSON.stringify(sent).includes('Amendment'), 'no response carries an amendment')
 })
 
 test('only the last 200 closed approvals are kept, and an id is never given twice', () => {
@@ -147,10 +175,8 @@ test('a subagent\'s request goes to the root\'s owner; deny steers the subagent\
 
 // Run c's approval came from the root thread; run e's from a Codex subagent's own thread (plan 4.5 row 12).
 test('replays of live runs c and e build their Approvals, and deny gives the decline Codex took', async () => {
-  type Line = { kind: string; method?: string; params?: unknown; result?: unknown; id?: number }
   for (const [run, from, end] of [['c-network-declined', null, 'completed'], ['e-subagent-approval', 'head_request', 'interrupted']] as const) {
-    // Compiled, this file is bridge/dist/test/approvals.spec.js; the fixtures stay in bridge/test.
-    const lines = readFileSync(new URL(`../../test/fixtures/live-${run}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map((text) => JSON.parse(text) as Line)
+    const lines = fixture(run)
     const reply = (method: string) => lines.find((line) => line.kind === 'reply' && line.method === method)?.result
     const [sent, steers]: [unknown[][], string[][]] = [[], []]
     const sessions = createSessions({ request: async <T>(method: string) => reply(method) as T, respondError: () => {} }, {
@@ -170,7 +196,7 @@ test('replays of live runs c and e build their Approvals, and deny gives the dec
       const report = sessions.report('cx-1')
       const thread = from === null ? report?.thread_id : report?.subagents[0]?.thread_id
       assert.deepEqual([approval?.kind, approval?.from_subagent, approval?.thread_id === thread, approval?.command], ['command', from, true, "/bin/bash -lc 'curl -I https://example.com'"])
-      assert.deepEqual(approval?.decisions, ['approve', 'approve_for_session', 'deny', 'escalate'])
+      assert.deepEqual(approval?.decisions, ['approve', 'deny', 'escalate']) // Codex offered no acceptForSession
       await approvals.answer('ap-1', as('deny', 'Network stays off.'))
     }
     const expected = lines.find((line) => line.kind === 'response')

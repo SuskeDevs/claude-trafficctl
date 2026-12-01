@@ -154,7 +154,7 @@ test('an approval returns /wait at once, takes one answer from its owner, and go
   const [approval] = asked.approvals
   assert.deepEqual([asked.reason, asked.sessions[0].state, asked.approvals.length], ['approval', 'running', 1])
   assert.deepEqual([approval.approval_id, approval.kind, approval.command, approval.owner, approval.from_subagent], ['ap-1', 'command', 'curl -I https://example.com', 'a-2', null])
-  assert.deepEqual(approval.decisions, ['approve', 'approve_for_session', 'deny', 'escalate'])
+  assert.deepEqual(approval.decisions, ['approve', 'deny', 'escalate']) // the fake, like Codex live, offers no acceptForSession
   assert.ok(approval.delivered_at !== null)
   assert.equal((await b.call('GET', '/wait?owner=a-2&timeout=0.3')).reason, 'timeout') // handed out once only
   assert.deepEqual([(await b.call('GET', '/status?owner=a-2')).approvals.length, (await b.call('GET', '/snapshot')).approvals[0].approval_id], [1, 'ap-1'])

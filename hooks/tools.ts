@@ -77,7 +77,8 @@ const DESCRIPTIONS: Record<ToolName, string> = {
     'Write follow-ups as the codex-swarm:codex-brief skill says. model and effort apply only to a new turn.',
   wait: 'Wait for your Codex sessions. Returns when one finishes (or all, with until all), at once when one needs your approval or answer, ' +
     'or after timeout_s (default 270): then call it again. The result holds every watched session and your open approvals.',
-  answer: 'Answer a Codex approval or question. approve or approve_for_session what your plan covers, naming that part in reason; ' +
+  answer: 'Answer a Codex approval or question. approve what your plan covers, naming that part in reason; ' +
+    'approve_for_session also covers repeats this session, but only when the approval\'s decisions list it, else it approves once and says so; ' +
     'deny what it rules out; escalate anything unclear, which asks the person. A question takes approve with answers.',
   status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals, and the defaults saved with /swarm default. Never waits. ' +
     'Give session_id for one session, or all for every Codex session in this Claude session.',
@@ -298,7 +299,8 @@ async function answerApproval($: EngineInterface, e: Input): Promise<Result> {
     reply = await decideByPerson($, open, `The agent that owns it asks you because: ${String(reason).replace(/[.\s]+$/, '')}.`)
   }
   if (!reply.ok) return fromReply(reply)
-  return { ok: true, approval_id, applied: reply.applied, by: reply.by, session_state: reply.session_state ?? null }
+  const note = reply.note === undefined ? {} : { note: reply.note } // approve_for_session given once (plan 8.5)
+  return { ok: true, approval_id, applied: reply.applied, ...note, by: reply.by, session_state: reply.session_state ?? null }
 }
 
 async function status($: EngineInterface, e: Input): Promise<Result> {

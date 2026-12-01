@@ -51,7 +51,9 @@ Call `status` before your first `start`. Its `defaults` field carries what the p
 Codex asks only when it wants to leave its sandbox: network access, a write outside its folder, a change under `.git`. Commands inside the sandbox run without asking. `wait` returns at once with `reason: "approval"` or `"question"`, and an open approval also rides on the result of your next codex-swarm call. Requests from Codex's own subagents name the subagent in `from_subagent` and are yours to answer too.
 
 Decide from the plan you were given, and answer promptly: Codex is blocked meanwhile, and once the approval wait runs out (2 minutes by default) the person is asked instead.
-- `approve` only what the plan covers, and name the part of the plan in the reason. Use `approve_for_session` only when the plan covers every repeat of the same action.
+- `approve` only what the plan covers, and name the part of the plan in the reason.
+- A network approval runs that command outside the sandbox, so its usual side effects come with it: a package manager's cache or logs, for example. When the plan allows the command, those side effects are covered: approve it and name the plan line. Escalate only if they go beyond what that command normally does.
+- Use `approve_for_session` only when the plan covers every repeat of the same action and the approval's `decisions` list it, which means Codex offers it. Otherwise the bridge approves once and the result's `note` says so.
 - `deny` what the plan rules out. The reason reaches Codex as "Denied: <reason>", so say what to do instead.
 - `escalate` everything else, with a reason that says what is unclear. The person is asked and their choice is applied.
 - For a `question`, give `answers` from the plan, or escalate. `deny` is not allowed for questions.

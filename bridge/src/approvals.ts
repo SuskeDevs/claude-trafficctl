@@ -6,7 +6,7 @@ import type { RequestId } from './protocol/RequestId.d.ts'
 import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
 import type { ServerRequest } from './protocol/ServerRequest.d.ts'
 import type {
-  CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse, FileChangeRequestApprovalResponse, GrantedPermissionProfile,
+  CommandExecutionRequestApprovalResponse, FileChangeApprovalDecision, FileChangeRequestApprovalResponse, GrantedPermissionProfile,
   McpServerElicitationRequestResponse, PermissionsRequestApprovalResponse, RequestPermissionProfile, ToolRequestUserInputResponse,
 } from './protocol/v2/index.d.ts'
 
@@ -26,15 +26,15 @@ type Held = { a: Omit<Approval, 'age_s'>; request: ServerRequest; openedAt: numb
 
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code })
 
-// approve_for_session takes acceptForSession when Codex offers it or lists nothing, else the
-// execpolicy amendment Codex proposes, else a plain accept: never more than Codex offered.
-// availableDecisions is sent live but missing from the 0.172 types (plan 4.5 row 9).
-function forSession(params: object): CommandExecutionApprovalDecision {
+// Whether Codex offers a session-wide approval: it lists acceptForSession, or lists nothing.
+// approve_for_session is acceptForSession only then, else a one-time accept. It never sends an
+// execpolicy or network policy amendment: Codex saves those as permanent rules in its own config
+// (plan 8.5). availableDecisions is sent live but missing from the 0.172 types (plan 4.5 row 9).
+function sessionOffered(params: object): boolean {
   const listed = (params as { availableDecisions?: unknown[] | null }).availableDecisions
-  if (!Array.isArray(listed) || listed.includes('acceptForSession')) return 'acceptForSession'
-  const amendment = listed.find((d) => typeof d === 'object' && d !== null && 'acceptWithExecpolicyAmendment' in d)
-  return (amendment as CommandExecutionApprovalDecision | undefined) ?? 'accept'
+  return !Array.isArray(listed) || listed.includes('acceptForSession')
 }
+const ONCE = 'Codex offered no session-wide approval, so this was approved once.'
 
 // The permissions asked for, as a grant: Codex sends null for a part it does not ask about.
 function grant({ network, fileSystem }: RequestPermissionProfile): GrantedPermissionProfile {
@@ -42,14 +42,16 @@ function grant({ network, fileSystem }: RequestPermissionProfile): GrantedPermis
 }
 
 // Codex's response for a decision (plan 8.5). Deny is always decline: Codex took it live although not listed.
-function responseFor({ request }: Held, { decision, answers }: AnswerInput): { result: unknown; applied: string } {
+// A permissions request lists no decisions; its scope session is the protocol's own session-wide grant.
+function responseFor({ request }: Held, { decision, answers }: AnswerInput): { result: unknown; applied: string; note?: string } {
   if (decision === 'escalate') throw fail('bad_input', 'escalate is handled by the plugin: it asks the person and answers with their choice')
   const session = decision === 'approve_for_session'
   switch (request.method) {
     case 'item/commandExecution/requestApproval':
     case 'item/fileChange/requestApproval': {
-      const pick: CommandExecutionApprovalDecision = decision === 'deny' ? 'decline' : session ? forSession(request.params) : 'accept'
-      return { result: { decision: pick }, applied: typeof pick === 'string' ? pick : Object.keys(pick)[0] ?? 'accept' }
+      const once = session && !sessionOffered(request.params)
+      const pick: FileChangeApprovalDecision = decision === 'deny' ? 'decline' : session && !once ? 'acceptForSession' : 'accept'
+      return { result: { decision: pick }, applied: pick, ...(once ? { note: ONCE } : {}) }
     }
     case 'item/permissions/requestApproval': {
       const result: PermissionsRequestApprovalResponse = { permissions: decision === 'deny' ? {} : grant(request.params.permissions), scope: session ? 'session' : 'turn' }
@@ -132,7 +134,7 @@ export function createApprovals(options: {
       const all: Decision[] = ['approve', 'approve_for_session', 'deny', 'escalate']
       let a: Pick<Approval, 'kind' | 'command' | 'cwd' | 'reason' | 'network' | 'files' | 'permissions' | 'questions' | 'decisions'>
       if (request.method === 'item/commandExecution/requestApproval' || request.method === 'item/fileChange/requestApproval') {
-        const decisions = forSession(request.params) === 'accept' ? all.filter((d) => d !== 'approve_for_session') : all
+        const decisions = sessionOffered(request.params) ? all : all.filter((d) => d !== 'approve_for_session')
         a = request.method === 'item/fileChange/requestApproval'
           ? { ...base, kind: 'file_change', reason: request.params.reason ?? null, files: files.get(request.params.itemId) ?? [], decisions }
           : {
@@ -163,11 +165,11 @@ export function createApprovals(options: {
 
     // The first answer wins; a later one gets already_answered, and one after Codex withdrew
     // the request or its app-server exited gets gone. Deny also steers the reason into the turn.
-    async answer(id: string, input: AnswerInput): Promise<{ approval_id: string; applied: string; by: string }> {
+    async answer(id: string, input: AnswerInput): Promise<{ approval_id: string; applied: string; note?: string; by: string }> {
       const h = find(id)
       if (h.closed === 'answered') throw fail('already_answered', `${id} was already answered`)
       if (h.closed !== undefined) throw fail('gone', `${id} is gone: ${h.closed === 'resolved' ? 'Codex withdrew it' : h.why ?? 'the app-server exited'}`)
-      const { result, applied } = responseFor(h, input)
+      const { result, applied, note } = responseFor(h, input)
       close(h, 'answered', { decision: input.decision, applied, by: input.by, caller: input.caller, reason: input.reason })
       // The steer is written before the decline: while Codex waits on this request the turn is
       // surely active, so the reason cannot miss it or start a new turn. steer must write synchronously.
@@ -175,7 +177,7 @@ export function createApprovals(options: {
         : steer(h, `Denied: ${input.reason}`).catch((error: unknown) => line(`could not steer the denial of ${id}: ${String(error)}`))
       options.respond(h.request.id, result)
       await steered
-      return { approval_id: id, applied, by: input.by }
+      return { approval_id: id, applied, ...(note === undefined ? {} : { note }), by: input.by }
     },
 
     // serverRequest/resolved: Codex no longer waits, after our answer or because it withdrew the request.
