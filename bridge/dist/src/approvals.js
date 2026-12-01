@@ -50,6 +50,8 @@ function responseFor({ request }, { decision, answers }) {
 export function createApprovals(options) {
     const now = options.now ?? Date.now;
     const held = new Map();
+    const closed = []; // approval ids in the order they closed; only the last 200 are kept
+    let count = 0;
     const files = new Map(); // file change item id to its files, from item/started
     const view = ({ a, openedAt }) => ({ ...a, age_s: Math.round((now() - openedAt) / 1000) });
     const find = (id) => held.get(id) ?? (() => { throw fail('not_found', `no approval ${id}`); })();
@@ -57,6 +59,16 @@ export function createApprovals(options) {
     function close(h, how, fields = {}) {
         h.closed = how;
         options.emit({ type: 'approval.closed', session_id: h.a.session_id, approval_id: h.a.approval_id, how, ...fields });
+        closed.push(h.a.approval_id);
+        for (const id of closed.splice(0, closed.length - 200))
+            held.delete(id);
+    }
+    // A subagent's denial goes to its own turn: steering the root cancelled the root's open wait
+    // on the subagent, which cost the root a model call (plan 4.5 row 12).
+    function steer(h, text) {
+        if (h.a.from_subagent === null)
+            return options.steer(h.a.session_id, text);
+        return options.steerThread(h.a.thread_id, h.request.params.turnId, text);
     }
     const clear = (requestId) => { for (const h of pending())
         if (h.request.id === requestId)
@@ -106,7 +118,7 @@ export function createApprovals(options) {
             const threadId = request.params.threadId;
             const sub = threadId === s.thread_id ? null : s.subagents.find((x) => x.thread_id === threadId);
             const approval = {
-                approval_id: `ap-${held.size + 1}`, session_id: sessionId, thread_id: threadId, owner: s.owner,
+                approval_id: `ap-${(count += 1)}`, session_id: sessionId, thread_id: threadId, owner: s.owner,
                 from_subagent: sub === null ? null : sub?.nickname ?? threadId, ...a, opened_at: new Date(now()).toISOString(), delivered_at: null,
             };
             const h = { a: approval, request, openedAt: now() };
@@ -128,7 +140,7 @@ export function createApprovals(options) {
             // The steer is written before the decline: while Codex waits on this request the turn is
             // surely active, so the reason cannot miss it or start a new turn. steer must write synchronously.
             const steered = input.decision !== 'deny' ? undefined
-                : options.steer(h.a.session_id, `Denied: ${input.reason}`).catch((error) => line(`could not steer the denial of ${id}: ${String(error)}`));
+                : steer(h, `Denied: ${input.reason}`).catch((error) => line(`could not steer the denial of ${id}: ${String(error)}`));
             options.respond(h.request.id, result);
             await steered;
             return { approval_id: id, applied, by: input.by };

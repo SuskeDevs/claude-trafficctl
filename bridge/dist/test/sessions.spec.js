@@ -36,7 +36,13 @@ function setup(t) {
         const { messages } = await client.request('fake/received');
         return messages.filter((m) => m.method === method).map((m) => m.params ?? {});
     };
-    return { client, sessions, events, asked, clock, note, sent };
+    // A Codex subagent as 0.172 shows it: an item on the root, then its own turn/started.
+    const subagent = async (threadId) => {
+        const item = { type: 'subAgentActivity', id: `k-${threadId}`, kind: 'started', agentThreadId: threadId, agentPath: `/root/${threadId}`, model: 'm', reasoningEffort: 'low' };
+        await note('item/started', onRoot(item));
+        await note('turn/started', { threadId, turn: { id: `t-${threadId}`, status: 'inProgress', items: [], error: null } });
+    };
+    return { client, sessions, events, asked, clock, note, sent, subagent };
 }
 test('start opens a thread with the CLAUDE.md fallback and working rules, then a turn with the sandbox policy', async (t) => {
     const { sessions, events, sent } = setup(t);
@@ -173,6 +179,42 @@ test('stop close interrupts, unsubscribes and drops later notifications', async 
     await note('item/completed', onRoot(message('Too late.')));
     assert.deepEqual([events.length, sessions.report('cx-1')?.final_message, sessions.report('cx-1')?.state], [seen, null, 'closed']);
     await assert.rejects(sessions.send('cx-1', { message: 'Hello?' }), code('bad_input'));
+});
+test('stop interrupt also interrupts each running subagent, ends each once, and skips finished ones', async (t) => {
+    const { client, sessions, events, sent, note, subagent } = setup(t);
+    await sessions.start(task);
+    for (const sub of ['sub-a', 'sub-b', 'sub-c'])
+        await subagent(sub);
+    await note('turn/completed', { threadId: 'sub-c', turn: ended('t-sub-c') });
+    await client.request('fake/endTurn', { threadId: 'sub-b' }); // ended in Codex, turn/completed not yet here: its server error is ignored
+    assert.equal(await sessions.stop('cx-1', 'interrupt'), 'interrupted');
+    const interrupts = [['thr-1', 'turn-1'], ['sub-a', 't-sub-a'], ['sub-b', 't-sub-b']];
+    assert.deepEqual((await sent('turn/interrupt')).map((p) => [p.threadId, p.turnId]), interrupts);
+    await sleep(100); // the fake's own turn/completed for thr-1 and sub-a arrive and are not counted again
+    const ends = events.filter((event) => event.type === 'turn.completed').map((event) => [event.thread_id, event.status]);
+    assert.deepEqual(ends, [['sub-c', 'completed'], ['thr-1', 'interrupted'], ['sub-a', 'interrupted']]);
+    assert.deepEqual(sessions.report('cx-1')?.subagents.map((sub) => sub.state), ['interrupted', 'running', 'completed']);
+});
+test('stop close also unsubscribes every subagent thread', async (t) => {
+    const { sessions, sent, note, subagent } = setup(t);
+    await sessions.start(task);
+    for (const sub of ['sub-a', 'sub-c'])
+        await subagent(sub);
+    await note('turn/completed', { threadId: 'sub-c', turn: ended('t-sub-c') });
+    assert.equal(await sessions.stop('cx-1', 'close'), 'closed');
+    assert.deepEqual((await sent('turn/interrupt')).map((p) => p.threadId), ['thr-1', 'sub-a']);
+    assert.deepEqual((await sent('thread/unsubscribe')).map((p) => p.threadId), ['thr-1', 'sub-a', 'sub-c']);
+    assert.deepEqual(sessions.report('cx-1')?.subagents.map((sub) => sub.state), ['interrupted', 'completed']);
+});
+test('steerThread steers the turn it names and never starts a new one', async (t) => {
+    const { sessions, sent, subagent } = setup(t);
+    await sessions.start(task);
+    await subagent('sub-a');
+    await sessions.steerThread('sub-a', 't-sub-a', 'Stay offline.');
+    assert.deepEqual(await sent('turn/steer'), [{ threadId: 'sub-a', input: [{ type: 'text', text: 'Stay offline.', text_elements: [] }], expectedTurnId: 't-sub-a' }]);
+    await assert.rejects(sessions.steerThread('sub-a', 't-old', 'Again.'), (error) => error.kind === 'server');
+    await assert.rejects(sessions.steerThread('elsewhere', 't-x', 'Not ours.'), code('not_found'));
+    assert.deepEqual([(await sent('turn/steer')).length, (await sent('turn/start')).length], [2, 1]);
 });
 test('threads outside the allow-list are ignored', async (t) => {
     const { sessions, events, note } = setup(t);

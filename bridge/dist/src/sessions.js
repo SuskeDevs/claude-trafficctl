@@ -64,6 +64,8 @@ export function createSessions(client, options) {
     const sessions = new Map();
     // The allow-list (decision 20): roots opened by start and the threads spawned from them.
     const byThread = new Map();
+    const subTurns = new Map(); // a subagent's thread id to its latest turn id, so stop can interrupt it
+    const stopped = new Set(); // subagent turns stop ended; their own turn/completed is not counted again
     const emit = (s, type, fields = {}) => options.emit({ type, session_id: s.r.session_id, ...fields });
     const isServerError = (error) => error instanceof RpcError && error.kind === 'server';
     function get(id) {
@@ -113,6 +115,16 @@ export function createSessions(client, options) {
         if (text !== null && s.r.turn_id !== null)
             s.r.log_path = options.saveFinal?.(s.r.session_id, s.r.turn_id, text) ?? null;
         emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error });
+    }
+    // A subagent's turn that stop interrupted ends once, as the root's does.
+    function endSub(s, threadId, turnId) {
+        const sub = s.subs.get(threadId);
+        if (sub?.state !== 'running' || subTurns.get(threadId) !== turnId)
+            return; // its turn/completed came first
+        sub.state = 'interrupted';
+        stopped.add(turnId);
+        emit(s, 'turn.completed', { thread_id: threadId, turn_id: turnId, status: 'interrupted', inferred: false, error: null });
+        scheduleInference(s);
     }
     // A subagent joins its root's session, and its notifications route by its own thread id from then on.
     function join(s, parent, sub) {
@@ -199,6 +211,10 @@ export function createSessions(client, options) {
             if (sub === undefined && n.method === 'turn/completed' && turn.id === s.r.turn_id)
                 end(s, turn.status, toError(turn.error));
             if (sub === undefined)
+                return;
+            if (n.method === 'turn/started')
+                subTurns.set(threadId, turn.id);
+            else if (stopped.delete(turn.id))
                 return;
             sub.state = turn.status === 'inProgress' ? 'running' : turn.status;
             const error = turn.status === 'failed' ? toError(turn.error) : null;
@@ -306,8 +322,17 @@ export function createSessions(client, options) {
         await startTurn(s, input.message, input.model, input.effort);
         return { delivered: 'new_turn', turn_id: s.r.turn_id };
     }
-    // interrupt ends the running turn and keeps the thread for send. close also
-    // unsubscribes and takes the session's threads off the allow-list.
+    // Steers one thread's turn, for a denial on a subagent's own turn (plan 4.5 row 12). Unlike
+    // send it never starts a new turn: a server error means that turn has ended.
+    async function steerThread(threadId, turnId, text) {
+        if (!byThread.has(threadId))
+            throw fail('not_found', `thread ${threadId} is not one of ours`);
+        const params = { threadId, input: textInput(text), expectedTurnId: turnId };
+        await client.request('turn/steer', params);
+    }
+    // interrupt ends the running turns, the root's and each running subagent's, and keeps the
+    // threads for send. close also unsubscribes every thread of the session and takes them off
+    // the allow-list. Codex does not pass the root's interrupt or unsubscribe on to its subagents (plan 4.5 row 15).
     async function stop(id, mode = 'interrupt') {
         const s = get(id);
         // A server error means nothing was left to stop. A close goes ahead whatever fails.
@@ -315,11 +340,17 @@ export function createSessions(client, options) {
             if (mode !== 'close' && !isServerError(error))
                 throw error;
         };
-        if (!s.ended && s.r.state !== 'closed') {
-            await client.request('turn/interrupt', { threadId: s.r.thread_id, turnId: s.r.turn_id }).then(() => end(s, 'interrupted', null), settle);
+        const interrupt = (params, ended) => client.request('turn/interrupt', params).then(ended, settle);
+        if (s.r.state !== 'closed') {
+            const subs = [...subTurns].filter(([threadId]) => s.subs.get(threadId)?.state === 'running');
+            await Promise.all([
+                ...(s.ended || s.r.turn_id === null ? [] : [interrupt({ threadId: s.r.thread_id, turnId: s.r.turn_id }, () => end(s, 'interrupted', null))]),
+                ...subs.map(([threadId, turnId]) => interrupt({ threadId, turnId }, () => endSub(s, threadId, turnId))),
+            ]);
         }
         if (mode === 'close' && s.r.state !== 'closed') {
-            await client.request('thread/unsubscribe', { threadId: s.r.thread_id }).catch(settle);
+            const threads = [s.r.thread_id, ...s.subs.keys()];
+            await Promise.all(threads.map((threadId) => client.request('thread/unsubscribe', { threadId }).catch(settle)));
             s.r.state = 'closed';
             for (const [threadId, owner] of byThread)
                 if (owner === s)
@@ -331,6 +362,7 @@ export function createSessions(client, options) {
     return {
         start,
         send,
+        steerThread,
         stop,
         report: (id) => {
             const s = sessions.get(id);

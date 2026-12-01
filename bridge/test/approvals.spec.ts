@@ -25,7 +25,7 @@ function bare() {
   const approvals = createApprovals({
     respond: (id, result) => void sent.push([id, result]), respondError: (id, n, text) => void sent.push([id, `${n} ${text}`]),
     emit: (event) => void events.push(event), session: (id) => id === 'cx-1' ? session : undefined,
-    steer: async (id, text) => void steers.push([id, text]), now: () => 5_000,
+    steer: async (id, text) => void steers.push([id, text]), steerThread: async (...args) => void steers.push(args), now: () => 5_000,
   })
   return { approvals, sent, events, steers }
 }
@@ -64,6 +64,16 @@ test('each kind of request becomes an Approval, and each decision the response C
   assert.deepEqual([steers, approvals.all()], [[['cx-1', 'Denied: Stay offline.']], []])
 })
 
+test('only the last 200 closed approvals are kept, and an id is never given twice', () => {
+  const { approvals } = bare()
+  for (let id = 1; id <= 205; id++) approvals.open(ask(command, { kind: 'command' }, id), 'cx-1')
+  approvals.lostAll('app-server 7 exited (code 1)')
+  assert.throws(() => approvals.get('ap-5'), code('not_found'))
+  assert.equal(approvals.get('ap-6').approval_id, 'ap-6')
+  assert.equal(approvals.open(ask(command, { kind: 'command' }, 206), 'cx-1')?.approval_id, 'ap-206')
+  assert.deepEqual(approvals.all().map((a) => a.approval_id), ['ap-206'])
+})
+
 test('a request not ours is refused, MCP elicitation is declined, and both are logged as unknown_request', () => {
   const { approvals, sent, events } = bare()
   assert.equal(approvals.open(ask(command, { threadId: 'elsewhere' }), undefined), undefined)
@@ -89,21 +99,23 @@ function wired(t: TestContext) {
   const sessions = createSessions(client, { emit: (event) => void events.push(event), onServerRequest: (request, id) => void approvals.open(request, id) })
   const approvals: Approvals = createApprovals({
     respond: client.respond, respondError: client.respondError, emit: (event) => void events.push(event),
-    session: sessions.report, steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }),
+    session: sessions.report, steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }), steerThread: sessions.steerThread,
   })
   t.after(() => client.close(200))
   // Codex's request; it settles with our answer once one is sent.
-  const request = (threadId: string) => client.request<{ answer: { result?: unknown } }>('fake/serverRequest', { method: command, params: { kind: 'command', threadId } })
+  const request = (threadId: string, turnId: string) =>
+    client.request<{ answer: { result?: unknown } }>('fake/serverRequest', { method: command, params: { kind: 'command', threadId, turnId } })
   const opened = async (count: number) => { for (let i = 0; i < 50 && approvals.all().length < count; i++) await sleep(10) }
   return { client, sessions, approvals, events, request, opened, note: (method: string, params: object) => client.request('fake/notify', { method, params }) }
 }
 
-test('a subagent\'s request goes to the root\'s owner; deny steers the reason, and a second answer is already_answered', async (t) => {
+test('a subagent\'s request goes to the root\'s owner; deny steers the subagent\'s turn, a root deny the root\'s, and a second answer is already_answered', async (t) => {
   const { client, sessions, approvals, events, note, request, opened } = wired(t)
   await sessions.start({ owner: 'a-2', task: 'Use a subagent', cwd: '/work/repo' })
   const spawned = { type: 'subAgentActivity', id: 'k1', kind: 'started', agentThreadId: 'sub-1', agentPath: '/root/fetcher', model: 'm', reasoningEffort: 'low' }
   await note('item/started', { threadId: 'thr-1', turnId: 'turn-1', item: spawned })
-  const answered = request('sub-1')
+  await note('turn/started', { threadId: 'sub-1', turn: { id: 't-sub-1', status: 'inProgress', items: [], error: null } })
+  const answered = request('sub-1', 't-sub-1')
   await opened(1)
   const [open] = approvals.forOwner('a-2')
   assert.deepEqual([open?.session_id, open?.thread_id, open?.from_subagent, open?.owner], ['cx-1', 'sub-1', 'fetcher', 'a-2'])
@@ -111,18 +123,24 @@ test('a subagent\'s request goes to the root\'s owner; deny steers the reason, a
   assert.deepEqual(approvals.deliver('a-1'), []) // delivered once
   assert.equal((await approvals.answer('ap-1', as('deny', 'The plan keeps the network off.'))).applied, 'decline')
   assert.deepEqual((await answered).answer.result, { decision: 'decline' })
-  const { messages } = await client.request<{ messages: { method?: string; params?: { input?: { text: string }[] } }[] }>('fake/received')
-  assert.deepEqual(messages.filter((m) => m.method === 'turn/steer').map((m) => m.params?.input?.[0]?.text), ['Denied: The plan keeps the network off.'])
   await assert.rejects(approvals.answer('ap-1', as('approve')), code('already_answered'))
+  const fromRoot = request('thr-1', 'turn-1')
+  await opened(1)
+  await approvals.answer('ap-2', as('deny', 'Not on the root either.'))
+  await fromRoot
+  type Steer = { method?: string; params?: { threadId: string; expectedTurnId: string; input: { text: string }[] } }
+  const { messages } = await client.request<{ messages: Steer[] }>('fake/received')
+  const steers = messages.filter((m) => m.method === 'turn/steer').map((m) => [m.params?.threadId, m.params?.expectedTurnId, m.params?.input[0]?.text])
+  assert.deepEqual(steers, [['sub-1', 't-sub-1', 'Denied: The plan keeps the network off.'], ['thr-1', 'turn-1', 'Denied: Not on the root either.']])
 
   // Codex withdrawing a request, or its app-server exiting, makes a later answer gone.
-  for (const _ of [1, 2]) request('thr-1').catch(() => {}) // never answered: they end with the fake
+  for (const _ of [1, 2]) request('thr-1', 'turn-1').catch(() => {}) // never answered: they end with the fake
   await opened(2)
-  await note('serverRequest/resolved', { threadId: 'thr-1', requestId: 'srv-2' })
+  await note('serverRequest/resolved', { threadId: 'thr-1', requestId: 'srv-3' })
   approvals.lostAll('app-server 7 exited (code 1)')
-  for (const id of ['ap-2', 'ap-3']) await assert.rejects(approvals.answer(id, as('deny')), code('gone'))
+  for (const id of ['ap-3', 'ap-4']) await assert.rejects(approvals.answer(id, as('deny')), code('gone'))
   const closed = events.filter((event) => event.type === 'approval.closed').map((event) => [event.approval_id, event.how])
-  assert.deepEqual(closed, [['ap-1', 'answered'], ['ap-2', 'resolved'], ['ap-3', 'gone']])
+  assert.deepEqual(closed, [['ap-1', 'answered'], ['ap-2', 'answered'], ['ap-3', 'resolved'], ['ap-4', 'gone']])
 })
 
 // Run c's approval came from the root thread; run e's from a Codex subagent's own thread (plan 4.5 row 12).
@@ -132,13 +150,14 @@ test('replays of live runs c and e build their Approvals, and deny gives the dec
     // Compiled, this file is bridge/dist/test/approvals.spec.js; the fixtures stay in bridge/test.
     const lines = readFileSync(new URL(`../../test/fixtures/live-${run}.jsonl`, import.meta.url), 'utf8').trim().split('\n').map((text) => JSON.parse(text) as Line)
     const reply = (method: string) => lines.find((line) => line.kind === 'reply' && line.method === method)?.result
-    const [sent, steers]: [unknown[][], string[]] = [[], []]
+    const [sent, steers]: [unknown[][], string[][]] = [[], []]
     const sessions = createSessions({ request: async <T>(method: string) => reply(method) as T, respondError: () => {} }, {
       emit: () => {}, onServerRequest: (request, id) => void approvals.open(request, id),
     })
     const approvals = createApprovals({
       respond: (id, result) => void sent.push([id, result]), respondError: () => {}, emit: () => {},
-      session: sessions.report, steer: async (_id, text) => void steers.push(text),
+      session: sessions.report, steer: async (_id, text) => void steers.push(['root', text]),
+      steerThread: async (threadId, turnId, text) => void steers.push([`${threadId} ${turnId}`, text]),
     })
     await sessions.start({ owner: 'main', task: 'Run curl', cwd: '/work/repo' })
     for (const { kind, method, params, id } of lines) {
@@ -153,7 +172,10 @@ test('replays of live runs c and e build their Approvals, and deny gives the dec
       await approvals.answer('ap-1', as('deny', 'Network stays off.'))
     }
     const expected = lines.find((line) => line.kind === 'response')
-    assert.deepEqual([sent, steers], [[[expected?.id, expected?.result]], ['Denied: Network stays off.']])
+    // Run e's denial now goes to the subagent's own turn, the one its request names.
+    const asked = lines.find((line) => line.kind === 'server_request')?.params as { threadId: string; turnId: string }
+    const target = from === null ? 'root' : `${asked.threadId} ${asked.turnId}`
+    assert.deepEqual([sent, steers], [[[expected?.id, expected?.result]], [[target, 'Denied: Network stays off.']]])
     assert.deepEqual([approvals.all(), sessions.report('cx-1')?.state], [[], end])
   }
 })

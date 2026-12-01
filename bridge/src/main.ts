@@ -80,14 +80,15 @@ async function run(): Promise<void> {
       client?.request<T>(method, params, ms) ?? Promise.reject(new RpcError('exited', `app-server not running, ${method} not sent`)),
     respondError: (id, code, text) => client?.respondError(id, code, text),
   }, { emit: log.append, saveFinal: log.final, onServerRequest: (request, sessionId) => void approvals.open(request, sessionId) })
-  // A denial's reason is steered into the session's running root turn. send writes the
-  // turn/steer request before its first await, which approvals.answer counts on.
+  // A denial's reason is steered into the session's running root turn, or a subagent's own turn
+  // when the request came from one. Both write turn/steer before their first await, which approvals.answer counts on.
   const approvals = createApprovals({
     respond: (id, result) => client?.respond(id, result),
     respondError: (id, code, text) => client?.respondError(id, code, text),
     emit: log.append,
     session: (id) => sessions.report(id),
     steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }),
+    steerThread: sessions.steerThread,
   })
 
   // Plan 13: Codex is unavailable when signed out or at a usage limit. A failed

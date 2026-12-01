@@ -56,12 +56,18 @@ function handle(message) {
             return answer(id, { messages: received });
         case 'fake/echo':
             return answer(id, { value: params.value }, Number(params.delayMs ?? 0), params.split === true);
-        case 'fake/notify':
+        case 'fake/notify': {
+            // A turn started or ended by a cue counts for turn/steer and turn/interrupt, as on a subagent's thread.
+            const { threadId, turn } = params.params;
+            if (params.method === 'turn/started') {
+                running.set(String(threadId), turn?.id);
+            }
             if (params.method === 'turn/completed') {
-                running.delete(String(params.params.threadId));
+                running.delete(String(threadId));
             }
             notify(params.method, params.params);
             return answer(id, {});
+        }
         case 'fake/serverRequest': {
             asks += 1;
             asked.set(`srv-${asks}`, id);
@@ -121,6 +127,10 @@ function handle(message) {
             }
             return write({ id, error: { code: -32600, message: 'no active turn to steer' } });
         case 'turn/interrupt': {
+            // Taken to fail like turn/steer when the turn has ended; not seen live.
+            if (running.get(String(params.threadId)) !== params.turnId) {
+                return write({ id, error: { code: -32600, message: 'no active turn to interrupt' } });
+            }
             running.delete(String(params.threadId));
             const turn = { id: params.turnId, status: 'interrupted', items: [], error: null };
             setTimeout(() => notify('turn/completed', { threadId: params.threadId, turn }), 40);
