@@ -3,6 +3,7 @@ import { addAgentHooks, forgetBridge } from './agents'
 import { newGeneration, resume, shutdown } from './bridge-client'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
+import { addGraphHooks, resetGraph, resumeGraph } from './graph'
 import { addToolHooks, onBridgeEvents, registerTools } from './tools'
 
 // The plugin's one hooks module. Later slices wire the pane and the band from
@@ -17,6 +18,8 @@ export const register: Register = (on, options) => {
     // /swarm, and the manager agent type with the saved Claude default; failures go to the debug log.
     await registerSwarmCommand($)
     await applyClaudeDefault($)
+    // After a reload the graph is still in state; its agent-list poll starts again.
+    await resumeGraph($)
     // Off the hook, so a slow /health does not hold the session's start. The
     // first tool call launches the bridge; this only takes up one already running.
     $.clock.after(0, async () => {
@@ -32,10 +35,12 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     await shutdown($)
     forgetBridge()
+    await resetGraph($)
     return next(e)
   })
 
   addToolHooks(on, options)
   addAgentHooks(on)
   addCommandHooks(on)
+  addGraphHooks(on)
 }

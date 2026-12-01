@@ -15,7 +15,7 @@ test('the engine admits the plugin with its hooks module', async ($, on) => {
   expect(admitted).toContain('codex-swarm hooks/register.tsx')
 })
 
-test('register runs with the default settings and adds the bridge, tool, agent and command hooks', () => {
+test('register runs with the default settings and adds the bridge, tool, agent, command and graph hooks', () => {
   const added: string[] = []
   const on = ((event: string) => {
     added.push(event)
@@ -23,5 +23,6 @@ test('register runs with the default settings and adds the bridge, tool, agent a
 
   register(on, { approvalSeconds: 120, maxRunningSessions: 4, minFreeGb: 5 })
 
-  expect(added).toEqual(['session.start', 'session.end', ...Array(4).fill('tool.run'), 'tool.call', 'tool.call', 'tool.offer', 'agent.spawn', 'agent.report', 'command.run'])
+  expect(added).toEqual(['session.start', 'session.end', ...Array(4).fill('tool.run'), 'tool.call', 'tool.call', 'tool.offer', 'agent.spawn', 'agent.report', 'command.run',
+    'turn.start', 'turn.complete'])
 })

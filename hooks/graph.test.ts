@@ -1,0 +1,144 @@
+import type { AgentInfo, AgentSpawnInput } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { Graph } from '../types'
+import { bootBridge, CORE } from './fake-bridge'
+import { EMPTY_GRAPH, reduceAgentList, reduceAgentReport, reduceAgentSpawn, reduceBridgeEvents, reduceTurnComplete } from './graph'
+
+const T = 1_000
+const spawned = (agentId: string, parentAgentId?: string, extra: Partial<AgentSpawnInput> = {}) =>
+  ({ agentId, parentAgentId, description: `task ${agentId}`, subagentType: 'general-purpose', model: 'claude-x', ...extra })
+const info = (id: string, status: string, extra: object = {}) => ({
+  id, status, description: 'd', type: 'Explore', label: 'd', startTime: T, cwd: '/work/repo', tokenCount: 0, kind: 'local_agent', ...extra,
+}) as unknown as AgentInfo
+const events = (g: Graph, list: object[], now = T) => reduceBridgeEvents(g, list.map((e, i) => ({ seq: g.seq + i + 1, session_id: 'cx-1', ...e, type: String((e as { type: string }).type) })), now)
+const node = (g: Graph, id: string) => g.nodes.find((n) => n.id === id)
+const tree = (g: Graph) => g.nodes.map((n) => `${n.id}<${n.parentId ?? ''} ${n.kind} ${n.status}`)
+const started = (thread: string, owner: string, session = 'cx-1') =>
+  ({ type: 'session.started', session_id: session, thread_id: thread, owner, name: null, model: 'gpt-x', effort: 'low', cwd: '/work/repo' })
+const sub = (thread: string, parent: string, nickname = 'helper') =>
+  ({ type: 'thread.started', thread_id: thread, parent_thread_id: parent, nickname, role: null, model: 'gpt-x', effort: 'low' })
+
+test('a Codex session a subagent started hangs under that subagent, and its Codex subagent under the session', () => {
+  let g = reduceAgentSpawn(EMPTY_GRAPH, spawned('a1'), T)
+  g = events(g, [started('t-root', 'a1'), sub('t-sub', 't-root')])
+  expect(tree(g)).toEqual(['main< main idle', 'a:a1<main claude working', 'c:t-root<a:a1 codex queued', 'c:t-sub<c:t-root codex-sub queued'])
+  expect(node(g, 'c:t-root')).toMatchObject({ sessionId: 'cx-1', owner: 'a1', label: 'cx-1', model: 'gpt-x', effort: 'low', cwd: '/work/repo' })
+})
+
+test('a hand-over moves the session under its new owner, and to main', () => {
+  let g = reduceAgentSpawn(reduceAgentSpawn(EMPTY_GRAPH, spawned('a1'), T), spawned('a2', 'a1'), T)
+  g = events(g, [started('t-root', 'a2')])
+  expect(node(g, 'c:t-root')?.parentId).toBe('a:a2')
+  g = events(g, [{ type: 'session.owner', from: 'a2', to: 'a1' }])
+  expect(node(g, 'c:t-root')).toMatchObject({ parentId: 'a:a1', owner: 'a1' })
+  g = events(g, [{ type: 'session.owner', from: 'a1', to: 'main' }])
+  expect(node(g, 'c:t-root')?.parentId).toBe('main')
+})
+
+test('a workflow agent is kind workflow, untouched by the agent list, and ends with its turn', () => {
+  let g = reduceAgentSpawn(EMPTY_GRAPH, spawned('w1', undefined, { workflow: { runId: 'wf_1', agentIndex: 1 } }), T)
+  g = reduceAgentSpawn(g, spawned('w2', undefined, { workflow: { runId: 'wf_1', agentIndex: 2 } }), T)
+  expect(node(g, 'a:w1')).toMatchObject({ kind: 'workflow', parentId: 'main', status: 'working', label: 'task w1' })
+  expect(reduceAgentList(g, [], T)).toBe(g)
+  g = reduceTurnComplete(reduceTurnComplete(g, { agentId: 'w1', reason: 'answer' }, T + 5), { agentId: 'w2', reason: 'aborted' }, T + 5)
+  expect([node(g, 'a:w1'), node(g, 'a:w2')].map((n) => [n?.status, n?.endedAt])).toEqual([['done', T + 5], ['stopped', T + 5]])
+})
+
+test('a thread outside the sessions never appears', () => {
+  const g = events(EMPTY_GRAPH, [
+    sub('t-other', 't-unknown'), { type: 'thread.status', thread_id: 't-other', status: 'active', flags: [] },
+    { type: 'tokens', thread_id: 't-other', total: 5 }, { type: 'turn.started', thread_id: 't-x' },
+  ])
+  expect([g.nodes, g.seq]).toEqual([EMPTY_GRAPH.nodes, 4])
+})
+
+test('the status mapping of plan 10, for Claude agents and Codex threads', () => {
+  const claude = ['pending', 'running', 'waiting', 'idle', 'completed', 'failed', 'killed']
+  const listed = reduceAgentList(EMPTY_GRAPH, claude.map((status, i) => info(`a${i}`, status)), T)
+  expect(listed.nodes.slice(1).map((n) => n.status)).toEqual(['queued', 'working', 'waiting', 'idle', 'done', 'failed', 'stopped'])
+  const reported = (['completed', 'failed', 'stopped'] as const).map((status) => reduceAgentReport(listed, { agentId: 'a1', subagentType: 'Explore', status }, T))
+  expect(reported.map((g) => node(g, 'a:a1')?.status)).toEqual(['done', 'failed', 'stopped'])
+
+  const status = (flags: string[], kind = 'active') => ({ type: 'thread.status', thread_id: 't-root', status: kind, flags })
+  const turn = (end: string) => ({ type: 'turn.completed', thread_id: 't-root', status: end })
+  const cases: [object[], string][] = [
+    [[status([])], 'working'], [[status(['waitingOnApproval'])], 'needs-approval'], [[status(['waitingOnUserInput'])], 'needs-answer'],
+    [[status([], 'idle')], 'working'], [[turn('completed')], 'done'], [[turn('failed')], 'failed'], [[status([], 'systemError')], 'failed'],
+    [[turn('interrupted')], 'stopped'], [[{ type: 'session.closed' }], 'stopped'], [[turn('completed'), { type: 'session.closed' }], 'done'],
+  ]
+  const root = (list: object[]) => node(events(EMPTY_GRAPH, [started('t-root', 'main'), { type: 'turn.started', thread_id: 't-root' }, ...list]), 'c:t-root')?.status
+  expect(cases.map(([list]) => root(list))).toEqual(cases.map(([, mapped]) => mapped))
+})
+
+// The bridge's events for live run d (plan 4.5, fixture live-d-subagent.jsonl), as its
+// sessions module emits them for that fixture, with made-up ids and texts shortened.
+const RUN_D = [
+  started('t-root', 'main'), { type: 'turn.started', thread_id: 't-root', turn_id: 'u-1' },
+  { type: 'thread.status', thread_id: 't-root', status: 'active', flags: [] },
+  { type: 'activity', thread_id: 't-root', text: 'I will ask one subagent to list the files.' }, sub('t-sub', 't-root', 'list_files'),
+  { type: 'thread.status', thread_id: 't-sub', status: 'idle', flags: [] }, { type: 'thread.status', thread_id: 't-sub', status: 'active', flags: [] },
+  { type: 'turn.started', thread_id: 't-sub', turn_id: 'u-2' }, { type: 'activity', thread_id: 't-root', text: 'subagents: wait' },
+  { type: 'activity', thread_id: 't-sub', text: 'I will list the top-level files.' }, { type: 'activity', thread_id: 't-sub', text: 'running: find . -type f' },
+  { type: 'tokens', thread_id: 't-sub', total: 38_886, context_window: 475_000 }, { type: 'thread.status', thread_id: 't-sub', status: 'idle', flags: [] },
+  { type: 'turn.completed', thread_id: 't-sub', turn_id: 'u-2', status: 'completed', inferred: false, error: null },
+  { type: 'tokens', thread_id: 't-root', total: 53_726, context_window: 475_000 }, { type: 'thread.status', thread_id: 't-root', status: 'idle', flags: [] },
+  { type: 'turn.completed', thread_id: 't-root', turn_id: 'u-1', status: 'completed', inferred: false, error: null },
+]
+
+test('a replay of live run d gives main, the Codex session and its subagent', () => {
+  const midway = events(EMPTY_GRAPH, RUN_D.slice(0, 11))
+  expect(tree(midway)).toEqual(['main< main idle', 'c:t-root<main codex working', 'c:t-sub<c:t-root codex-sub working'])
+  expect(node(midway, 'c:t-sub')?.activity).toBe('running: find . -type f')
+  const g = events(EMPTY_GRAPH, RUN_D, T + 9)
+  expect(tree(g)).toEqual(['main< main idle', 'c:t-root<main codex done', 'c:t-sub<c:t-root codex-sub done'])
+  expect([node(g, 'c:t-root')?.tokens, node(g, 'c:t-sub')?.tokens, node(g, 'c:t-sub')?.label, g.seq]).toEqual([53_726, 38_886, 'list_files', 17])
+  expect(events(g, [])).toBe(g)
+  expect(reduceBridgeEvents(g, [{ seq: 3, type: 'session.closed', session_id: 'cx-1' }], T)).toBe(g) // already folded in
+})
+
+const spawn = ($: Engine) => $.agent.spawn({
+  tool_use_id: 't', prompt: 'p', description: 'd', subagentType: 'general-purpose', provider: CORE, parentModel: 'm', background: false, fork: false,
+})
+
+function watch(on: Parameters<typeof bootBridge>[1]) {
+  const writes: Graph[] = []
+  on('state.set', (_, e, next) => {
+    if (e.key === 'graph') writes.push((e.value as { value: Graph }).value)
+    return next(e)
+  })
+  return writes
+}
+
+test('the graph is written at most twice a second, and the later write holds every change', async ($, on) => {
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  await b.clock.advance(1000)
+  writes.length = 0
+  b.emit([started('t-root', 'main')])
+  await b.clock.settle()
+  for (let i = 1; i <= 5; i++) {
+    b.emit([{ type: 'tokens', session_id: 'cx-1', thread_id: 't-root', total: i * 100 }])
+    await b.clock.advance(50)
+  }
+  expect(writes.map((g) => node(g, 'c:t-root')?.tokens ?? 'none')).toEqual(['none'])
+  await b.clock.advance(250)
+  expect(writes.map((g) => node(g, 'c:t-root')?.tokens ?? 'none')).toEqual(['none', 500])
+})
+
+test('the agent list is read every 2 s while a Claude agent runs, and no more once none does', async ($, on) => {
+  let list = [info('a1', 'running', { tokenCount: 1200, model: 'claude-x', effort: 'high', contextWindowSize: 200_000 })]
+  let reads = 0
+  on('agent.list', () => ((reads += 1), { value: list }))
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  await spawn($)
+  await b.clock.advance(1999)
+  expect(reads).toBe(0)
+  await b.clock.advance(501)
+  expect([reads, node(writes.at(-1)!, 'a:a1')]).toMatchObject([1, { status: 'working', tokens: 1200, model: 'claude-x', effort: 'high', contextWindow: 200_000 }])
+  list = [info('a1', 'completed', { tokenCount: 1500 })]
+  await b.clock.advance(1500)
+  await b.clock.advance(10_000)
+  expect([reads, node(writes.at(-1)!, 'a:a1')?.status]).toEqual([2, 'done'])
+})

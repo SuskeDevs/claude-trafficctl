@@ -12,6 +12,7 @@ import { decideByPerson, setApprovalSeconds, watchApprovals } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { codexSettings, getDefaults } from './defaults'
+import { graphEvents } from './graph'
 import { ensureWorktree, validateStartPlace } from './worktree'
 
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
@@ -136,6 +137,7 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
   return async (events) => {
     $.ui.log(`bridge events ${events.map((e) => `${e.seq} ${e.type}`).join(', ')}`, { to: 'debug' })
     watchApprovals($, events)
+    await graphEvents($, events)
     await noteBridgeUp($)
   }
 }

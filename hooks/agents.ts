@@ -6,6 +6,7 @@
 
 import type { EngineInterface, On } from 'claude-code'
 import { call } from './bridge-client'
+import { graphReport, graphSpawn } from './graph'
 
 const parents = new Map<string, string | null>() // agent id to the agent that spawned it; null for main
 const ended = new Set<string>()
@@ -69,6 +70,7 @@ export function addAgentHooks(on: On): void {
     if (spawned.agentId !== undefined) {
       if (e.parentAgentId !== undefined) ended.delete(e.parentAgentId) // a parent that spawns is running again
       addAgent(spawned.agentId, e.parentAgentId)
+      await graphSpawn($, e, spawned.agentId, spawned.model)
       await postTree($).catch((err: unknown) => debug($, `posting the agent tree failed: ${String(err)}`))
     }
     return spawned
@@ -76,6 +78,7 @@ export function addAgentHooks(on: On): void {
   // Every end status hands over: a failed or stopped agent cannot answer either.
   on('agent.report', async ($, e, next) => {
     addAgent(e.agentId, e.parentAgentId)
+    await graphReport($, e)
     const line = await postTree($).then(() => handOver($, e.agentId)).catch((err: unknown) => void debug($, `hand-over failed: ${String(err)}`))
     const report = await next(e)
     return line === undefined || report.text === undefined ? report : { ...report, text: `${report.text}\n\n${line}` }

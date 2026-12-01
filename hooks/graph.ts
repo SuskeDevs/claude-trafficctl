@@ -1,0 +1,261 @@
+// The swarm graph of plan 10: the main session, its Claude and workflow agents,
+// and the Codex sessions and their subagents, as one Shaped $.state value. The
+// reducers are pure. The wiring feeds them from the agent and turn hooks, a poll
+// of $.agent.list() every 2 s while a Claude agent runs, and the bridge's events,
+// and writes the graph at most twice a second. Finished nodes stay until the
+// session ends.
+
+import { atom, read, update } from 'claude-code'
+import type { AgentInfo, AgentReportInput, AgentSpawnInput, EngineInterface, On, TurnCompleteInput } from 'claude-code'
+import type { Graph, GraphNode, NodeStatus } from '../types'
+
+/** A bridge event as /events gives it (plan 7.2). */
+export type GraphEvent = { seq?: number; at?: string; type: string; [field: string]: unknown }
+
+const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
+export const EMPTY_GRAPH: Graph = { nodes: [MAIN], codex: 'unused', seq: 0, approvals: [] }
+const graph = atom({ plugin: 'codex-swarm', key: 'graph' } as const, EMPTY_GRAPH, { shape: 'graph-1' })
+const WRITE_MS = 500
+const POLL_MS = 2000
+
+// The status mapping of plan 10.
+const CLAUDE: Record<string, NodeStatus> = {
+  pending: 'queued', running: 'working', waiting: 'waiting', idle: 'idle', completed: 'done', failed: 'failed', killed: 'stopped',
+}
+const TURN: Record<string, NodeStatus> = { completed: 'done', inProgress: 'done', failed: 'failed', interrupted: 'stopped' }
+
+export const isFinished = (status: NodeStatus): boolean => status === 'done' || status === 'failed' || status === 'stopped'
+const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
+const agentNode = (id: string): string => `a:${id}`
+const codexNode = (threadId: unknown): string => `c:${String(threadId)}`
+const has = (g: Graph, id: string): boolean => g.nodes.some((n) => n.id === id)
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined)
+const count = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
+const parentOf = (g: Graph, agentId: string | undefined): string => (agentId !== undefined && has(g, agentNode(agentId)) ? agentNode(agentId) : 'main')
+
+/**
+ * The graph with one node changed, or added when `kind` comes with the fields.
+ * Undefined fields leave what is there; the same graph comes back when nothing changed.
+ * A node gets endedAt when it finishes and loses it when it runs again.
+ */
+function put(g: Graph, id: string, fields: Partial<GraphNode>, now: number): Graph {
+  const at = g.nodes.findIndex((n) => n.id === id)
+  const before = g.nodes[at]
+  if (before === undefined && fields.kind === undefined) return g
+  const node: GraphNode = { ...(before ?? { id, label: id, status: 'working', startedAt: now, approvals: 0 }) } as GraphNode
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined) Object.assign(node, { [key]: value })
+  if (before !== undefined) node.kind = before.kind
+  if (!isFinished(node.status)) delete node.endedAt
+  else if (before === undefined || !isFinished(before.status)) node.endedAt = now
+  const keys = new Set([...Object.keys(node), ...Object.keys(before ?? {})]) as Set<keyof GraphNode>
+  if (before !== undefined && [...keys].every((key) => node[key] === before[key])) return g
+  return { ...g, nodes: before === undefined ? [...g.nodes, node] : g.nodes.map((n) => (n === before ? node : n)) }
+}
+
+/** Codex roots hang under their owner's node, or main until it is there; each node counts its open approvals. */
+function settle(g: Graph): Graph {
+  const ids = new Set(g.nodes.map((n) => n.id))
+  const nodes = g.nodes.map((n) => {
+    const owner = n.owner === undefined ? undefined : agentNode(n.owner)
+    const parentId = n.kind === 'codex' ? (owner !== undefined && ids.has(owner) ? owner : 'main') : n.parentId
+    const approvals = g.approvals.filter((a) => a.nodeId === n.id).length
+    return parentId === n.parentId && approvals === n.approvals ? n : { ...n, parentId, approvals }
+  })
+  return nodes.every((n, i) => n === g.nodes[i]) ? g : { ...g, nodes }
+}
+
+function withCodex(g: Graph, codex: unknown): Graph {
+  const { state, usedPercent } = (codex ?? {}) as { state?: unknown; usedPercent?: unknown }
+  const next: Graph = { ...g, codex: state === 'ready' || state === 'unavailable' ? state : g.codex }
+  if (typeof usedPercent === 'number') next.usedPercent = usedPercent
+  else delete next.usedPercent
+  return next
+}
+
+export function reduceAgentSpawn(
+  g: Graph, e: Pick<AgentSpawnInput, 'parentAgentId' | 'description' | 'subagentType' | 'name' | 'workflow' | 'cwd'> & { agentId: string; model?: string }, now: number,
+): Graph {
+  const kind = e.workflow === undefined ? 'claude' : 'workflow'
+  const fields: Partial<GraphNode> = { kind, parentId: parentOf(g, e.parentAgentId), label: e.name ?? e.description, role: e.subagentType, status: 'working' }
+  return settle(put(g, agentNode(e.agentId), { ...fields, model: e.model, cwd: e.cwd }, now))
+}
+
+/** Status, tokens, model and effort of each listed agent. A workflow's agents are never listed. */
+export function reduceAgentList(g: Graph, list: readonly AgentInfo[], now: number): Graph {
+  let next = g
+  for (const a of list) {
+    const id = agentNode(a.id)
+    next = put(next, id, {
+      kind: 'claude', parentId: parentOf(next, a.parentId), label: a.name ?? a.description, role: a.type, status: CLAUDE[a.status] ?? 'working',
+      model: a.model, effort: a.effort === undefined ? undefined : String(a.effort), tokens: a.tokenCount, contextWindow: a.contextWindowSize,
+      cwd: a.cwd, activity: a.label === a.description ? undefined : a.label.split('\n')[0], startedAt: has(next, id) ? undefined : a.startTime,
+    }, now)
+  }
+  return settle(next)
+}
+
+/** The main loop's turn ending, or a workflow agent's run; a Claude agent's end comes from the list and its report. */
+export function reduceTurnComplete(g: Graph, e: Pick<TurnCompleteInput, 'agentId' | 'reason'>, now: number): Graph {
+  if (e.agentId === undefined) return put(g, 'main', { status: 'idle' }, now)
+  const node = g.nodes.find((n) => n.id === agentNode(e.agentId as string))
+  if (node?.kind !== 'workflow') return g
+  return put(g, node.id, { status: e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'failed' }, now)
+}
+
+export function reduceAgentReport(g: Graph, e: Pick<AgentReportInput, 'agentId' | 'parentAgentId' | 'subagentType' | 'status'>, now: number): Graph {
+  const status: NodeStatus = e.status === 'completed' ? 'done' : e.status
+  const id = agentNode(e.agentId)
+  return settle(put(g, id, has(g, id) ? { status } : { kind: 'claude', parentId: parentOf(g, e.parentAgentId), label: e.subagentType, status }, now))
+}
+
+function reduceEvent(g: Graph, e: GraphEvent, now: number): Graph {
+  const id = codexNode(e.thread_id)
+  const root = g.nodes.find((n) => n.sessionId !== undefined && n.sessionId === e.session_id)
+  switch (e.type) {
+    case 'session.started':
+      return put(g, id, {
+        kind: 'codex', owner: text(e.owner) ?? 'main', label: text(e.name) ?? String(e.session_id), sessionId: String(e.session_id), status: 'queued',
+        model: text(e.model), effort: text(e.effort), cwd: text(e.cwd),
+      }, now)
+    case 'thread.started': // only under a thread of ours: no other thread ever appears
+      if (!has(g, codexNode(e.parent_thread_id))) return g
+      return put(g, id, {
+        kind: 'codex-sub', parentId: codexNode(e.parent_thread_id), label: text(e.nickname) ?? String(e.thread_id), role: text(e.role), status: 'queued',
+        model: text(e.model), effort: text(e.effort),
+      }, now)
+    case 'thread.status': {
+      const flags = Array.isArray(e.flags) ? e.flags : []
+      const status: NodeStatus | undefined = e.status === 'systemError' ? 'failed' : e.status !== 'active' ? undefined
+        : flags.includes('waitingOnApproval') ? 'needs-approval' : flags.includes('waitingOnUserInput') ? 'needs-answer' : 'working'
+      return status === undefined ? g : put(g, id, { status }, now)
+    }
+    case 'turn.started':
+      return put(g, id, { status: 'working' }, now)
+    case 'turn.completed':
+      return put(g, id, { status: TURN[String(e.status)] ?? 'failed' }, now)
+    case 'tokens':
+      return put(g, id, { tokens: count(e.total), contextWindow: count(e.context_window) }, now)
+    case 'activity':
+      return put(g, id, { activity: text(e.text) }, now)
+    case 'session.owner':
+      return root === undefined ? g : put(g, root.id, { owner: text(e.to) }, now)
+    case 'session.closed': // what still runs in it is stopped; what finished keeps its end
+      return g.nodes.filter((n) => root !== undefined && isCodex(n) && !isFinished(n.status) && within(g, n, root.id))
+        .reduce((next, n) => put(next, n.id, { status: 'stopped' }, now), g)
+    case 'approval.opened': {
+      const nodeId = has(g, id) ? id : root?.id
+      if (nodeId === undefined) return g
+      return { ...g, approvals: [...g.approvals.filter((a) => a.id !== e.approval_id), { id: String(e.approval_id), nodeId }] }
+    }
+    case 'approval.closed':
+      return { ...g, approvals: g.approvals.filter((a) => a.id !== e.approval_id) }
+    case 'codex.state':
+      return withCodex(g, e)
+    default:
+      return g
+  }
+}
+
+function within(g: Graph, n: GraphNode, rootId: string): boolean {
+  let at: GraphNode | undefined = n
+  while (at !== undefined && at.id !== rootId) {
+    const parentId: string | undefined = at.parentId
+    at = g.nodes.find((p) => p.id === parentId)
+  }
+  return at !== undefined
+}
+
+/** Bridge events in order; one already folded in (by seq) is skipped. */
+export function reduceBridgeEvents(g: Graph, events: readonly GraphEvent[], now: number): Graph {
+  let next = g
+  for (const e of events) {
+    if (typeof e.seq === 'number' && e.seq <= next.seq) continue
+    next = reduceEvent(typeof e.seq === 'number' ? { ...next, seq: e.seq } : next, e, Date.parse(e.at ?? '') || now)
+  }
+  return settle(next)
+}
+
+// The working copy: changes land here at once and reach $.state at most every WRITE_MS.
+let current: Graph | undefined
+let loading: Promise<void> | undefined
+let writeAt = 0 // the earliest time the next write may go
+let writing = false // a write is scheduled
+let polling = false
+
+const claudeRunning = (g: Graph | undefined): boolean => g?.nodes.some((n) => n.kind === 'claude' && !isFinished(n.status)) === true
+
+/** Applies one reducer to the working copy, schedules the write, and starts the agent-list poll when a Claude agent runs. */
+async function change($: EngineInterface, reduce: (g: Graph, now: number) => Graph): Promise<void> {
+  try {
+    loading ??= read($, graph).then((g) => void (current ??= g))
+    await loading
+    const now = await $.clock.now()
+    const next = reduce(current ?? EMPTY_GRAPH, now)
+    if (!polling && claudeRunning(next)) {
+      polling = true
+      $.clock.after(POLL_MS, () => void poll($))
+    }
+    if (next === current) return
+    current = next
+    if (writing) return
+    writing = true
+    $.clock.after(Math.max(0, writeAt - now), () => void flush($))
+  } catch (err) {
+    $.ui.log(`updating the swarm graph failed: ${String(err)}`, { to: 'debug' })
+  }
+}
+
+async function flush($: EngineInterface): Promise<void> {
+  writeAt = (await $.clock.now()) + WRITE_MS
+  writing = false
+  const g = current
+  if (g !== undefined) await update($, graph, () => g).catch((err: unknown) => $.ui.log(`writing the swarm graph failed: ${String(err)}`, { to: 'debug' }))
+}
+
+async function poll($: EngineInterface): Promise<void> {
+  try {
+    const list = await $.agent.list()
+    await change($, (g, now) => reduceAgentList(g, list, now))
+  } catch (err) {
+    $.ui.log(`reading the agent list failed: ${String(err)}`, { to: 'debug' })
+  }
+  polling = claudeRunning(current)
+  if (polling) $.clock.after(POLL_MS, () => void poll($))
+}
+
+export async function graphEvents($: EngineInterface, events: readonly GraphEvent[]): Promise<void> {
+  await change($, (g, now) => reduceBridgeEvents(g, events, now))
+}
+
+/** At session.start, a reload's too: the poll goes on if a Claude agent was running. */
+export async function resumeGraph($: EngineInterface): Promise<void> {
+  await change($, (g) => g)
+}
+
+/** At session.end: a new session starts with main alone. */
+export async function resetGraph($: EngineInterface): Promise<void> {
+  current = EMPTY_GRAPH
+  loading = Promise.resolve()
+  await update($, graph, () => EMPTY_GRAPH)
+}
+
+/** From agents.ts's agent.spawn hook, since a plugin hooks an event once. */
+export async function graphSpawn($: EngineInterface, e: AgentSpawnInput, agentId: string, model: string): Promise<void> {
+  await change($, (g, now) => reduceAgentSpawn(g, { ...e, agentId, model }, now))
+}
+
+/** From agents.ts's agent.report hook. */
+export async function graphReport($: EngineInterface, e: AgentReportInput): Promise<void> {
+  await change($, (g, now) => reduceAgentReport(g, e, now))
+}
+
+export function addGraphHooks(on: On): void {
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await change($, (g, now) => put(g, 'main', { status: 'working', startedAt: g.nodes[0]?.startedAt || now }, now))
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    await change($, (g, now) => reduceTurnComplete(g, e, now))
+    return next(e)
+  })
+}

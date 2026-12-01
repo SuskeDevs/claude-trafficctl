@@ -16,6 +16,49 @@ export type BridgeRecord = { sessionId: string; socketPath: string; pid: number;
 /** How far the /events loop has read: which bridge, by pid, and its last sequence number. */
 export type EventCursor = { pid: number; seq: number }
 
+export type NodeKind = 'main' | 'claude' | 'workflow' | 'codex' | 'codex-sub'
+export type NodeStatus = 'queued' | 'working' | 'waiting' | 'needs-approval' | 'needs-answer' | 'idle' | 'done' | 'failed' | 'stopped'
+
+/** One node of the swarm graph (plan 10): 'main', a Claude agent 'a:<agentId>', or a Codex thread 'c:<threadId>'. */
+export type GraphNode = {
+  id: string
+  /** Absent for main. */
+  parentId?: string
+  kind: NodeKind
+  /** The agent's name or description; the Codex session's name or the subagent's nickname. */
+  label: string
+  /** The subagent type, or the Codex agent role. */
+  role?: string
+  status: NodeStatus
+  model?: string
+  effort?: string
+  tokens?: number
+  contextWindow?: number
+  cwd?: string
+  startedAt: number
+  endedAt?: number
+  /** One line: the latest progress summary or the running item. */
+  activity?: string
+  /** 'cx-N', on a Codex root. */
+  sessionId?: string
+  /** Who owns a Codex root, 'main' or an agent id. The root hangs under that agent's node, or main until it is there. */
+  owner?: string
+  /** Open approvals on this node. */
+  approvals: number
+}
+
+/** The swarm graph, written at most twice a second. Finished nodes stay until the session ends. */
+export type Graph = {
+  nodes: GraphNode[]
+  codex: 'ready' | 'unavailable' | 'unused'
+  /** Codex's most used rate-limit window, in percent, for the pane header. */
+  usedPercent?: number
+  /** The last bridge event folded in. */
+  seq: number
+  /** The open approvals, each with the node it waits on. */
+  approvals: { id: string; nodeId: string }[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'codex-swarm': {
@@ -26,6 +69,7 @@ declare module 'claude-code' {
       availability: Shaped<Availability>
       /** The pid of the bridge whose version mismatch was shown, so the toast shows once. */
       versionWarnedPid: number
+      graph: Shaped<Graph>
     }
   }
 }
