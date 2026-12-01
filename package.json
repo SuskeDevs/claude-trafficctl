@@ -1,0 +1,20 @@
+{
+  "name": "cc-codex-swarm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The codex-swarm Claude Code plugin and its bridge to Codex.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p bridge",
+    "check": "pnpm run types && tsc -p . && tsc -p bridge --noEmit",
+    "types": "test -f .claude-plugin/types/tsconfig.json || (mkdir -p .claude-plugin/types/claude-code && cp \"$(ls -t /tmp/claude-$(id -u)/bundled-skills/*/*/plugin-authoring/types/claude-code.d.ts | head -n 1)\" .claude-plugin/types/claude-code/index.d.ts)",
+    "test:bridge": "node --test 'bridge/dist/test/**/*.spec.js'"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2"
+  }
+}

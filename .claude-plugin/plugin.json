@@ -1,0 +1,35 @@
+{
+  "name": "codex-swarm",
+  "version": "0.1.0",
+  "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph.",
+  "author": {
+    "name": "cc-codex-swarm contributors"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "approvalSeconds": {
+      "type": "number",
+      "title": "Approval wait (seconds)",
+      "description": "How long a Codex approval waits for the agent that owns the session before you are asked.",
+      "default": 120,
+      "min": 10,
+      "max": 3600
+    },
+    "maxRunningSessions": {
+      "type": "number",
+      "title": "Codex sessions at once",
+      "description": "The most Codex sessions one Claude session may have running at the same time.",
+      "default": 4,
+      "min": 1,
+      "max": 16
+    },
+    "minFreeGb": {
+      "type": "number",
+      "title": "Free disk for a new worktree (GB)",
+      "description": "No new worktree is made while the disk has less free space than this.",
+      "default": 5,
+      "min": 0,
+      "max": 1000
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "cc-codex-swarm",
+  "owner": {
+    "name": "cc-codex-swarm contributors"
+  },
+  "description": "Folder marketplace for the codex-swarm plugin, read in place.",
+  "plugins": [
+    {
+      "name": "codex-swarm",
+      "source": "./",
+      "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph."
+    }
+  ]
+}
