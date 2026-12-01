@@ -1,5 +1,20 @@
 # Third-party notices
 
+The project is under the MIT licence in `LICENSE`, except for the parts listed here.
+
+## The Codex app-server protocol types
+
+`bridge/src/protocol/` holds TypeScript declarations generated from the Codex CLI's app-server protocol with `codex app-server generate-ts`, from Codex CLI 0.172.0 (recorded in `bridge/src/protocol/codex-version.txt`). `bridge/scripts/gen-protocol.sh` makes them: it runs that command, renames each file to `.d.ts` and adds `.js` to each relative import. Nothing else in them is changed. They are types only: no JavaScript is built from them.
+
+The Codex CLI is OpenAI's, https://github.com/openai/codex, licensed under the Apache License, Version 2.0. These declarations are used under that licence; its text is under the codex-brief skill below. The Codex repository's NOTICE file starts:
+
+```
+OpenAI Codex
+Copyright 2025 OpenAI
+```
+
+The rest of that NOTICE covers terminal interface code that is not used here.
+
 ## The codex-brief skill
 
 `skills/codex-brief/` is a rewrite of the `gpt-5-4-prompting` skill in OpenAI's Codex plugin for Claude Code: plugin `codex`, version 1.0.6, https://github.com/openai/codex-plugin-cc. That skill is licensed under the Apache License, Version 2.0.
@@ -240,3 +255,7 @@ limitations under the License.
 ## Claude, Claude Code and OpenAI icons
 
 `assets/icons/claude-color.svg`, `claudecode.svg` and `openai.svg` come from @lobehub/icons (MIT licence, https://github.com/lobehub/lobe-icons; `openai.svg` from @lobehub/icons-static-svg 1.102.0). The marks belong to Anthropic (Claude, Claude Code) and OpenAI. They are used only to label which tool each node in the swarm graph is.
+
+## Trademarks
+
+Claude, Claude Code, Codex and OpenAI names and logos are trademarks of their owners, used only to identify those tools. This project is not affiliated with or endorsed by Anthropic or OpenAI.

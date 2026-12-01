@@ -37,8 +37,8 @@ const fail = (code: SessionError['code'], message: string): SessionError => Obje
 const FALLBACK = { project_doc_fallback_filenames: ['CLAUDE.md'] }
 const textInput = (text: string): UserInput[] => [{ type: 'text', text, text_elements: [] }]
 
-// developerInstructions on every thread (decision 27 b). The report is the five
-// parts of plans/codex-prompting-gpt-6-2-claude.md.
+// developerInstructions on every thread (decision 27 b). The report is the
+// five-part report the codex-brief skill asks for (skills/codex-brief).
 export const WORKING_RULES = `You are working for a Claude Code agent, your reviewer, through the codex-swarm plugin.
 - Make changes only inside this folder. Reading a file elsewhere that your brief points to, such as a skill or a note, is fine. Do not commit, push or change git settings; your reviewer handles commits.
 - Write and edit files with apply_patch, not shell commands, so your reviewer sees each change.

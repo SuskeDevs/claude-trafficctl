@@ -3,8 +3,11 @@
   "version": "0.1.0",
   "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph.",
   "author": {
-    "name": "cc-codex-swarm contributors"
+    "name": "claudecode-codex-swarm contributors"
   },
+  "homepage": "https://github.com/SuskeDevs/claudecode-codex-swarm",
+  "repository": "https://github.com/SuskeDevs/claudecode-codex-swarm",
+  "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {
     "approvalSeconds": {

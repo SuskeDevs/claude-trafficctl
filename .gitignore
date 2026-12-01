@@ -3,3 +3,5 @@ scratch/
 # Type declarations the engine lays beside the mod when a session loads it.
 .claude-plugin/types/
 # bridge/dist/ is committed on purpose: installing the plugin needs only Node.
+# Build notes stay local: a plans/ folder here is never committed.
+plans/

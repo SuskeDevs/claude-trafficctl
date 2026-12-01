@@ -1,9 +1,9 @@
 {
-  "name": "cc-codex-swarm",
+  "name": "claudecode-codex-swarm",
   "owner": {
-    "name": "cc-codex-swarm contributors"
+    "name": "claudecode-codex-swarm contributors"
   },
-  "description": "Folder marketplace for the codex-swarm plugin, read in place.",
+  "description": "Marketplace for the codex-swarm Claude Code plugin.",
   "plugins": [
     {
       "name": "codex-swarm",
