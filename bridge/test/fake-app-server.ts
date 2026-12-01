@@ -9,11 +9,19 @@ const received: unknown[] = []
 const asked = new Map<string, unknown>()
 let asks = 0
 let buffer = ''
+// Threads and turns, for the session tests. Ids count up from 1 in each fake process.
+const before = new Map<string, Message[]>() // method to notifications sent just before its next reply
+let threads = 0
+let turns = 0
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown> }
 
 function write(message: object): void {
   process.stdout.write(`${JSON.stringify(message)}\n`)
+}
+
+function notify(method: unknown, params: unknown): void {
+  write({ method, params, emittedAtMs: Date.now() })
 }
 
 // A split answer goes out in two writes 20 ms apart, so the reader sees half a line first.
@@ -44,7 +52,7 @@ function handle(message: Message): void {
     case 'fake/echo':
       return answer(id, { value: params.value }, Number(params.delayMs ?? 0), params.split === true)
     case 'fake/notify':
-      write({ method: params.method, params: params.params, emittedAtMs: Date.now() })
+      notify(params.method, params.params)
       return answer(id, {})
     case 'fake/serverRequest': {
       asks += 1
@@ -56,6 +64,19 @@ function handle(message: Message): void {
       return answer(id, {})
     case 'fake/exit':
       return process.exit(Number(params.code ?? 0))
+    case 'fake/before':
+      before.set(String(params.method), params.notifications as Message[])
+      return answer(id, {})
+    case 'thread/start':
+      threads += 1
+      return answer(id, { thread: { id: `thr-${threads}`, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' })
+    case 'turn/start': {
+      turns += 1
+      const turn = { id: `turn-${turns}`, status: 'inProgress', items: [], error: null }
+      for (const note of before.get(method) ?? []) notify(note.method, note.params)
+      before.delete(method)
+      return answer(id, { turn })
+    }
     default:
       write({ error: { code: -32600, message: `Invalid request: unknown variant \`${method}\`` }, id })
   }

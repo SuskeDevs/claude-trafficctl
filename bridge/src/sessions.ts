@@ -1,0 +1,303 @@
+// Codex sessions: one root thread opened by start, the threads Codex spawns
+// under it, and their turns. Notifications are reduced into a SessionReport
+// (plan 8.1) and the events of plan 7.2. Server requests go to a hook (slice 5).
+import { isAbsolute } from 'node:path'
+import type { Client } from './rpc.ts'
+import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
+import type { ServerRequest } from './protocol/ServerRequest.d.ts'
+import type {
+  FileUpdateChange, SandboxPolicy, Thread, ThreadItem, ThreadStartParams, ThreadStartResponse, TokenUsageBreakdown,
+  TurnError, TurnStartParams, TurnStartResponse, TurnStatus, UserInput,
+} from './protocol/v2/index.d.ts'
+
+export type SessionState = 'running' | 'needs_approval' | 'needs_answer' | 'completed' | 'failed' | 'interrupted' | 'closed'
+export type Sandbox = 'workspace-write' | 'read-only'
+export type FileChanged = { path: string; kind: 'add' | 'update' | 'delete'; added: number; removed: number }
+export type Subagent = { thread_id: string; nickname: string | null; role: string | null; state: 'running' | 'completed' | 'failed' | 'interrupted' }
+export type ErrorInfo = { kind: string; message: string }
+export type Tokens = { input: number; cached_input: number; output: number; reasoning: number; total: number; context_window: number }
+// log_path stays null until slice 4 writes the full final message to a file.
+export type SessionReport = {
+  session_id: string; thread_id: string; name: string | null; owner: string; state: SessionState; model: string | null
+  effort: string | null; cwd: string; sandbox: Sandbox; network: boolean; turn_id: string | null; final_message: string | null
+  final_message_truncated: boolean; log_path: string | null; files_changed: FileChanged[]; error: ErrorInfo | null
+  commands: { command: string; exit_code: number | null }[]; tokens: Tokens; duration_s: number; subagents: Subagent[]; last_activity: string | null
+}
+export type StartInput = { owner: string; task: string; cwd: string; name?: string; model?: string; effort?: string; sandbox?: Sandbox; network?: boolean; serviceTier?: string }
+export type SessionEvent = { type: string; session_id: string; [field: string]: unknown }
+export type SessionError = Error & { code: 'bad_input' | 'not_found' }
+export type Sessions = ReturnType<typeof createSessions>
+
+const fail = (code: SessionError['code'], message: string): SessionError => Object.assign(new Error(message), { code })
+const textInput = (text: string): UserInput[] => [{ type: 'text', text, text_elements: [] }]
+
+// developerInstructions on every thread (decision 27 b). The report is the five
+// parts of plans/codex-prompting-gpt-6-2-claude.md.
+export const WORKING_RULES = `You are working for a Claude Code agent, your reviewer, through the codex-swarm plugin.
+- Make changes only inside this folder. Reading a file elsewhere that your brief points to, such as a skill or a note, is fine. Do not commit, push or change git settings; your reviewer handles commits.
+- The network is off unless your brief says it is allowed.
+- An action that needs approval pauses you until your reviewer answers. Prefer a route that needs none, and say what you left out because of it.
+- Finish with this report, written for someone who has not seen your progress notes:
+  1. What changed, file by file.
+  2. Each check you ran: the command and its result.
+  3. Assumptions you made.
+  4. Anything not done or not verified, and why.
+  5. Any decision you need from the reviewer.`
+
+type Session = {
+  r: Omit<SessionReport, 'final_message' | 'final_message_truncated' | 'files_changed' | 'tokens' | 'duration_s' | 'subagents'>
+  ended: boolean // the current turn has ended, or none has started
+  buffer?: ServerNotificationEnvelope[] // held while turn/start is in flight
+  timer?: NodeJS.Timeout // the inferred end
+  turnStartedAt: number
+  endedAt?: number
+  finalAnswer: string | null
+  lastMessage: string | null
+  files: Map<string, FileChanged>
+  subs: Map<string, Subagent>
+  flags: Map<string, string[]> // thread id to its active flags
+  usage: Map<string, TokenUsageBreakdown> // thread id to its running total
+  window: number | null
+  collabs: Set<string> // collab tool calls on the root still open
+}
+
+function toError(error: TurnError | null | undefined): ErrorInfo {
+  const info = error?.codexErrorInfo
+  return { kind: typeof info === 'string' ? info : (info && Object.keys(info)[0]) || 'other', message: error?.message ?? 'the turn failed' }
+}
+
+// An add or delete may carry the whole file instead of a hunk (to be seen live
+// in slice 3); then every line counts.
+function lineCounts({ kind, diff }: FileUpdateChange): { added: number; removed: number } {
+  const lines = diff.replace(/\n$/, '').split('\n')
+  const whole = diff === '' ? 0 : lines.length
+  if (kind.type === 'add' && !diff.includes('@@')) return { added: whole, removed: 0 }
+  if (kind.type === 'delete' && !diff.includes('@@')) return { added: 0, removed: whole }
+  const count = (sign: string) => lines.filter((line) => line.startsWith(sign) && !line.startsWith(sign.repeat(3))).length
+  return { added: count('+'), removed: count('-') }
+}
+
+// One line for the graph: the item now running, or the latest progress note.
+function activityOf(item: ThreadItem, done: boolean): string | undefined {
+  if (item.type === 'agentMessage') return done && item.phase === 'commentary' ? item.text.split('\n')[0] : undefined
+  if (done) return undefined
+  if (item.type === 'commandExecution') return `running: ${item.command}`
+  if (item.type === 'fileChange') return `editing: ${item.changes.map((change) => change.path).join(', ')}`
+  return item.type === 'collabAgentToolCall' ? `subagents: ${item.tool}` : undefined
+}
+
+// The parent of a thread Codex spawned as a subagent; undefined for any other
+// thread (title, review, compaction, memory, another client's).
+function spawnedFrom(thread: Thread): string | undefined {
+  const source: unknown = thread.source
+  if (typeof source !== 'object' || source === null || !('subAgent' in source)) return undefined
+  const sub: unknown = source.subAgent
+  if (typeof sub !== 'object' || sub === null || !('thread_spawn' in sub)) return undefined
+  return thread.parentThreadId ?? (sub.thread_spawn as { parent_thread_id?: string }).parent_thread_id
+}
+
+export function createSessions(
+  client: Pick<Client, 'request' | 'respondError'>,
+  options: {
+    emit: (event: SessionEvent) => void
+    now?: () => number
+    // Approvals and questions; sessionId is undefined for a thread not ours. With no hook they are refused.
+    onServerRequest?: (request: ServerRequest, sessionId: string | undefined) => void
+  },
+) {
+  const now = options.now ?? Date.now
+  const sessions = new Map<string, Session>()
+  // The allow-list (decision 20): roots opened by start and the threads spawned from them.
+  const byThread = new Map<string, Session>()
+  const emit = (s: Session, type: string, fields: object = {}): void => options.emit({ type, session_id: s.r.session_id, ...fields })
+
+  function snapshot(s: Session): SessionReport {
+    const message = s.finalAnswer ?? s.lastMessage
+    const tokens: Tokens = { input: 0, cached_input: 0, output: 0, reasoning: 0, total: 0, context_window: s.window ?? 0 }
+    for (const used of s.usage.values()) {
+      tokens.input += used.inputTokens
+      tokens.cached_input += used.cachedInputTokens
+      tokens.output += used.outputTokens
+      tokens.reasoning += used.reasoningOutputTokens
+      tokens.total += used.totalTokens
+    }
+    return {
+      ...s.r, tokens, files_changed: [...s.files.values()], subagents: [...s.subs.values()].map((sub) => ({ ...sub })),
+      final_message: message?.slice(0, 12_000) ?? null, final_message_truncated: (message?.length ?? 0) > 12_000,
+      duration_s: Math.round(((s.endedAt ?? now()) - s.turnStartedAt) / 1000),
+    }
+  }
+
+  // On every turn: a thread-level sandbox alone left the network on in 0.171 (plan 4.4).
+  const policy = ({ r }: Session): SandboxPolicy => r.sandbox === 'read-only'
+    ? { type: 'readOnly', networkAccess: r.network }
+    : { type: 'workspaceWrite', writableRoots: [], networkAccess: r.network, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
+
+  // turn/completed can be late, so a final answer on the root with no subagent running
+  // and no collab call open ends the turn 250 ms later if turn/completed has not come.
+  function scheduleInference(s: Session): void {
+    clearTimeout(s.timer)
+    const busy = s.collabs.size > 0 || [...s.subs.values()].some((sub) => sub.state === 'running')
+    if (s.ended || s.finalAnswer === null || busy) return
+    s.timer = setTimeout(() => end(s, 'completed', null, true), 250).unref()
+  }
+
+  function end(s: Session, status: TurnStatus, error: ErrorInfo | null, inferred = false): void {
+    if (s.ended) return
+    clearTimeout(s.timer)
+    Object.assign(s, { ended: true, endedAt: now() })
+    s.r.error = status === 'failed' ? (error ?? toError(null)) : null
+    if (s.r.state !== 'closed') s.r.state = status === 'inProgress' ? 'completed' : status
+    emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error })
+  }
+
+  function attach(thread: Thread): void {
+    const parent = spawnedFrom(thread)
+    const s = parent === undefined ? undefined : byThread.get(parent)
+    if (s === undefined || byThread.has(thread.id)) return
+    const sub: Subagent = { thread_id: thread.id, nickname: thread.agentNickname ?? null, role: thread.agentRole ?? null, state: 'running' }
+    byThread.set(thread.id, s)
+    s.subs.set(thread.id, sub)
+    emit(s, 'thread.started', { thread_id: thread.id, parent_thread_id: parent, nickname: sub.nickname, role: sub.role })
+    scheduleInference(s)
+  }
+
+  function addFile(s: Session, change: FileUpdateChange): void {
+    const path = change.path.startsWith(`${s.r.cwd}/`) ? change.path.slice(s.r.cwd.length + 1) : change.path
+    const { added, removed } = lineCounts(change)
+    const seen = s.files.get(path)
+    const kind = seen?.kind === 'add' && change.kind.type === 'update' ? 'add' : change.kind.type
+    s.files.set(path, { path, kind, added: added + (seen?.added ?? 0), removed: removed + (seen?.removed ?? 0) })
+  }
+
+  function onItem(s: Session, { threadId, turnId, item }: { threadId: string; turnId: string; item: ThreadItem }, done: boolean): void {
+    const root = threadId === s.r.thread_id
+    if (root && turnId !== s.r.turn_id) return // left over from an earlier turn
+    const activity = activityOf(item, done)?.slice(0, 120)
+    if (activity !== undefined) {
+      s.r.last_activity = activity
+      emit(s, 'activity', { thread_id: threadId, text: activity })
+    }
+    if (item.type === 'collabAgentToolCall' && root) {
+      s.collabs[done ? 'delete' : 'add'](item.id)
+      scheduleInference(s)
+    }
+    if (done && item.type === 'agentMessage' && root) {
+      s.lastMessage = item.text
+      s.finalAnswer = item.phase === 'final_answer' ? item.text : s.finalAnswer
+      scheduleInference(s)
+    } else if (done && item.type === 'fileChange' && item.status === 'completed') {
+      for (const change of item.changes) addFile(s, change)
+    } else if (done && item.type === 'commandExecution' && item.status !== 'declined') {
+      s.r.commands = [...s.r.commands, { command: item.command, exit_code: item.exitCode }].slice(-20)
+    }
+  }
+
+  function reduce(s: Session, n: ServerNotificationEnvelope): void {
+    if (n.method === 'thread/status/changed') {
+      const { threadId, status } = n.params
+      const flags = status.type === 'active' ? status.activeFlags : []
+      s.flags.set(threadId, flags)
+      emit(s, 'thread.status', { thread_id: threadId, status: status.type, flags })
+      const all = [...s.flags.values()].flat()
+      if (status.type === 'systemError' && threadId === s.r.thread_id) {
+        end(s, 'failed', { kind: 'systemError', message: 'Codex reported a system error on this thread' })
+      } else if (!s.ended) {
+        s.r.state = all.includes('waitingOnApproval') ? 'needs_approval' : all.includes('waitingOnUserInput') ? 'needs_answer' : 'running'
+      }
+    } else if (n.method === 'turn/started' || n.method === 'turn/completed') {
+      const { threadId, turn } = n.params
+      const sub = s.subs.get(threadId)
+      // The root's turn.started goes out when turn/start answers; only its current turn can end it.
+      if (sub === undefined && n.method === 'turn/completed' && turn.id === s.r.turn_id) end(s, turn.status, toError(turn.error))
+      if (sub === undefined) return
+      sub.state = turn.status === 'inProgress' ? 'running' : turn.status
+      const error = turn.status === 'failed' ? toError(turn.error) : null
+      const ended = n.method === 'turn/completed' ? { status: turn.status, inferred: false, error } : {}
+      emit(s, n.method === 'turn/started' ? 'turn.started' : 'turn.completed', { thread_id: threadId, turn_id: turn.id, ...ended })
+      scheduleInference(s)
+    } else if (n.method === 'item/started' || n.method === 'item/completed') {
+      onItem(s, n.params, n.method === 'item/completed')
+    } else if (n.method === 'thread/tokenUsage/updated') {
+      const { threadId, tokenUsage } = n.params
+      s.usage.set(threadId, tokenUsage.total)
+      if (threadId === s.r.thread_id) s.window = tokenUsage.modelContextWindow ?? s.window
+      emit(s, 'tokens', { thread_id: threadId, total: tokenUsage.total.totalTokens, context_window: tokenUsage.modelContextWindow })
+    }
+  }
+
+  // The session's notifications are held until turn/start answers with the new
+  // turn id, so none is matched against the previous turn's id.
+  async function startTurn(s: Session, message: string, model?: string, effort?: string): Promise<void> {
+    const params: TurnStartParams = { threadId: s.r.thread_id, input: textInput(message), sandboxPolicy: policy(s), model, effort }
+    s.buffer = []
+    try {
+      const { turn } = await client.request<TurnStartResponse>('turn/start', params)
+      Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], model: model ?? s.r.model, effort: effort ?? s.r.effort })
+      Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined })
+      s.files.clear()
+      s.collabs.clear()
+      emit(s, 'turn.started', { thread_id: s.r.thread_id, turn_id: turn.id })
+      if (turn.status !== 'inProgress') end(s, turn.status, toError(turn.error))
+    } finally {
+      const held = s.buffer ?? []
+      s.buffer = undefined
+      for (const n of held) reduce(s, n)
+    }
+  }
+
+  async function start(input: StartInput): Promise<SessionReport> {
+    const sandbox = input.sandbox ?? 'workspace-write'
+    if (sandbox !== 'workspace-write' && sandbox !== 'read-only') throw fail('bad_input', `sandbox ${String(sandbox)} is not offered`)
+    if (input.task.trim() === '' || !isAbsolute(input.cwd)) throw fail('bad_input', 'start needs a task and an absolute cwd')
+    const params: ThreadStartParams = {
+      cwd: input.cwd, model: input.model, serviceTier: input.serviceTier, approvalPolicy: 'on-request', sandbox, serviceName: 'codex_swarm',
+      config: { project_doc_fallback_filenames: ['CLAUDE.md'] }, developerInstructions: WORKING_RULES,
+    }
+    const response = await client.request<ThreadStartResponse>('thread/start', params)
+    const r: Session['r'] = {
+      session_id: `cx-${sessions.size + 1}`, thread_id: response.thread.id, name: input.name ?? null, owner: input.owner, state: 'running',
+      model: response.model, effort: input.effort ?? response.reasoningEffort, cwd: input.cwd, sandbox, network: input.network ?? false,
+      turn_id: null, log_path: null, commands: [], error: null, last_activity: null,
+    }
+    const s: Session = {
+      r, ended: true, turnStartedAt: now(), finalAnswer: null, lastMessage: null, window: null,
+      files: new Map(), subs: new Map(), flags: new Map(), usage: new Map(), collabs: new Set(),
+    }
+    sessions.set(r.session_id, s)
+    byThread.set(r.thread_id, s)
+    const { thread_id, owner, name, model, effort, cwd, network } = r
+    emit(s, 'session.started', { thread_id, owner, name, model, effort, cwd, sandbox, network })
+    await startTurn(s, input.task, undefined, input.effort).catch((error: unknown) => {
+      Object.assign(r, { state: 'failed', error: { kind: 'turn_start_failed', message: String(error) } })
+      throw error
+    })
+    return snapshot(s)
+  }
+
+  return {
+    start,
+    report: (id: string): SessionReport | undefined => {
+      const s = sessions.get(id)
+      return s && snapshot(s)
+    },
+    list: (owner?: string): SessionReport[] => [...sessions.values()].filter((s) => owner === undefined || s.r.owner === owner).map(snapshot),
+    health: () => ({ sessions: sessions.size, running: [...sessions.values()].filter((s) => !s.ended && s.r.state !== 'closed').length }),
+
+    // Wired to createClient's onNotification and onServerRequest.
+    onNotification(n: ServerNotificationEnvelope): void {
+      // thread/started is never held: the thread it adds must be routable at once.
+      if (n.method === 'thread/started') return attach(n.params.thread)
+      const threadId = (n.params as { threadId?: unknown } | undefined)?.threadId
+      const s = typeof threadId === 'string' ? byThread.get(threadId) : undefined
+      if (s?.buffer !== undefined) s.buffer.push(n)
+      else if (s !== undefined) reduce(s, n)
+    },
+    onServerRequest(request: ServerRequest): void {
+      const threadId = (request.params as { threadId?: unknown } | undefined)?.threadId
+      const sessionId = typeof threadId === 'string' ? byThread.get(threadId)?.r.session_id : undefined
+      if (options.onServerRequest !== undefined) return options.onServerRequest(request, sessionId)
+      client.respondError(request.id, -32601, `codex_swarm does not handle ${request.method} yet`)
+    },
+  }
+}

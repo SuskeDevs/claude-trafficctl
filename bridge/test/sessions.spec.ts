@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { createClient } from '../src/rpc.ts'
+import { createSessions } from '../src/sessions.ts'
+import type { SessionEvent, Sessions, StartInput } from '../src/sessions.ts'
+
+const fake = fileURLToPath(new URL('./fake-app-server.js', import.meta.url))
+const task: StartInput = { owner: 'main', name: 'demo', task: 'Create hello.txt', cwd: '/work/repo', effort: 'low' }
+const onRoot = (item: object, turnId = 'turn-1') => ({ threadId: 'thr-1', turnId, item })
+const message = (text: string, phase = 'final_answer') => ({ type: 'agentMessage', id: `m-${text.length}`, text, phase })
+const ended = (id: string, status = 'completed', error: object | null = null) => ({ id, status, error, items: [] })
+const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected
+
+// A session manager on a fresh fake app-server, where ids start at thr-1 and turn-1.
+function setup(t: TestContext) {
+  const events: SessionEvent[] = []
+  const asked: (string | undefined)[] = []
+  const clock = { now: 1_000 }
+  let sessions: Sessions | undefined
+  const client = createClient({
+    argv: [process.execPath, fake],
+    onNotification: (n) => sessions?.onNotification(n),
+    onServerRequest: (request) => sessions?.onServerRequest(request),
+  })
+  sessions = createSessions(client, {
+    emit: (event) => events.push(event),
+    now: () => clock.now,
+    onServerRequest: (request, sessionId) => {
+      asked.push(sessionId)
+      client.respond(request.id, { decision: 'decline' })
+    },
+  })
+  t.after(() => client.close(200))
+  const note = (method: string, params: object) => client.request('fake/notify', { method, params })
+  const sent = async (method: string) => {
+    const { messages } = await client.request<{ messages: { method?: string; params?: Record<string, unknown> }[] }>('fake/received')
+    return messages.filter((m) => m.method === method).map((m) => m.params ?? {})
+  }
+  return { client, sessions, events, asked, clock, note, sent }
+}
+
+test('start opens a thread with the CLAUDE.md fallback and working rules, then a turn with the sandbox policy', async (t) => {
+  const { sessions, events, sent } = setup(t)
+  const first = await sessions.start(task)
+  assert.deepEqual([first.session_id, first.thread_id, first.turn_id, first.state, first.model, first.effort], ['cx-1', 'thr-1', 'turn-1', 'running', 'gpt-fake', 'low'])
+  const [thread] = await sent('thread/start')
+  assert.deepEqual(thread?.config, { project_doc_fallback_filenames: ['CLAUDE.md'] })
+  assert.deepEqual([thread?.approvalPolicy, thread?.sandbox, thread?.serviceName, thread?.cwd], ['on-request', 'workspace-write', 'codex_swarm', '/work/repo'])
+  assert.match(String(thread?.developerInstructions), /Do not commit, push or change git settings[^]*5\. Any decision you need from the reviewer/)
+  const [turn] = await sent('turn/start')
+  assert.deepEqual([turn?.input, turn?.effort], [[{ type: 'text', text: 'Create hello.txt', text_elements: [] }], 'low'])
+  const write = { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
+  assert.deepEqual(turn?.sandboxPolicy, write)
+  assert.equal((await sessions.start({ ...task, owner: 'a-1', sandbox: 'read-only', network: true })).session_id, 'cx-2')
+  assert.deepEqual((await sent('turn/start'))[1]?.sandboxPolicy, { type: 'readOnly', networkAccess: true })
+  await assert.rejects(sessions.start({ ...task, sandbox: 'danger-full-access' as 'read-only' }), code('bad_input'))
+  assert.deepEqual(sessions.health(), { sessions: 2, running: 2 })
+  assert.deepEqual(sessions.list('a-1').map((report) => report.session_id), ['cx-2'])
+  assert.deepEqual(events.map((event) => event.type), ['session.started', 'turn.started', 'session.started', 'turn.started'])
+})
+
+test('a plain turn reduces into a completed report', async (t) => {
+  const { sessions, events, clock, note } = setup(t)
+  await sessions.start(task)
+  await note('thread/status/changed', { threadId: 'thr-1', status: { type: 'active', activeFlags: ['waitingOnApproval'] } })
+  assert.equal(sessions.report('cx-1')?.state, 'needs_approval')
+  await note('thread/status/changed', { threadId: 'thr-1', status: { type: 'active', activeFlags: [] } })
+  await note('item/started', onRoot({ type: 'commandExecution', id: 'c1', command: 'npm test', status: 'inProgress' }))
+  await note('item/completed', onRoot({ type: 'commandExecution', id: 'c1', command: 'npm test', status: 'completed', exitCode: 0 }))
+  const changes = [
+    { path: '/work/repo/src/a.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1,2 @@\n-old\n+new\n+more\n' },
+    { path: '/work/repo/b.txt', kind: { type: 'add' }, diff: 'one\ntwo\n' },
+  ]
+  await note('item/completed', onRoot({ type: 'fileChange', id: 'f1', status: 'completed', changes }))
+  await note('item/completed', onRoot(message('Looking around\nin src', 'commentary')))
+  const used = { totalTokens: 120, inputTokens: 100, cachedInputTokens: 40, cacheWriteInputTokens: 0, outputTokens: 20, reasoningOutputTokens: 5 }
+  await note('thread/tokenUsage/updated', { threadId: 'thr-1', turnId: 'turn-1', tokenUsage: { total: used, last: used, modelContextWindow: 400_000 } })
+  await note('item/completed', onRoot(message('x'.repeat(12_500))))
+  clock.now += 42_000
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-1') })
+  const report = sessions.report('cx-1')
+  assert.deepEqual([report?.state, report?.final_message?.length, report?.final_message_truncated], ['completed', 12_000, true])
+  assert.deepEqual(report?.files_changed, [{ path: 'src/a.ts', kind: 'update', added: 2, removed: 1 }, { path: 'b.txt', kind: 'add', added: 2, removed: 0 }])
+  assert.deepEqual(report?.commands, [{ command: 'npm test', exit_code: 0 }])
+  assert.deepEqual(report?.tokens, { input: 100, cached_input: 40, output: 20, reasoning: 5, total: 120, context_window: 400_000 })
+  assert.deepEqual([report?.duration_s, report?.last_activity, report?.error], [42, 'Looking around', null])
+  const types = ['session.started', 'turn.started', 'thread.status', 'thread.status', 'activity', 'activity', 'tokens', 'turn.completed']
+  assert.deepEqual(events.map((event) => event.type), types)
+})
+
+test('two subagents join the root session, their approvals name it, and they hold off the inferred end', async (t) => {
+  const { client, sessions, events, asked, note } = setup(t)
+  await sessions.start(task)
+  const spawn = (id: string, parent: string, nickname: string) => {
+    const thread_spawn = { parent_thread_id: parent, depth: 1, agent_path: null, agent_nickname: nickname, agent_role: 'worker' }
+    return note('thread/started', { thread: { id, parentThreadId: parent, agentNickname: nickname, agentRole: 'worker', source: { subAgent: { thread_spawn } } } })
+  }
+  const collab = { type: 'collabAgentToolCall', id: 'k1', tool: 'spawnAgent', status: 'inProgress', senderThreadId: 'thr-1', receiverThreadIds: [] }
+  await note('item/started', onRoot(collab))
+  await spawn('sub-a', 'thr-1', 'Ada')
+  await spawn('sub-b', 'thr-1', 'Bo')
+  await spawn('sub-c', 'sub-a', 'Cy') // a subagent's subagent joins cx-1 too
+  await note('item/completed', onRoot({ ...collab, status: 'completed' }))
+  await note('item/completed', { threadId: 'sub-b', turnId: 'tb', item: { type: 'commandExecution', id: 'c1', command: 'ls', status: 'failed', exitCode: 2 } })
+  await client.request('fake/serverRequest', { method: 'item/commandExecution/requestApproval', params: { threadId: 'sub-c', turnId: 'tc', itemId: 'i1' } })
+  assert.deepEqual(asked, ['cx-1'])
+  await note('item/completed', onRoot(message('All three done.')))
+  await sleep(400)
+  assert.equal(sessions.report('cx-1')?.state, 'running')
+  for (const [threadId, status] of [['sub-a', 'completed'], ['sub-b', 'failed'], ['sub-c', 'completed'], ['thr-1', 'completed']]) {
+    await note('turn/completed', { threadId, turn: ended(threadId === 'thr-1' ? 'turn-1' : `t-${threadId}`, status) })
+  }
+  const report = sessions.report('cx-1')
+  const subagents = [['sub-a', 'Ada', 'worker', 'completed'], ['sub-b', 'Bo', 'worker', 'failed'], ['sub-c', 'Cy', 'worker', 'completed']]
+  assert.deepEqual(report?.subagents.map((sub) => [sub.thread_id, sub.nickname, sub.role, sub.state]), subagents)
+  assert.deepEqual([report?.state, report?.final_message, report?.commands], ['completed', 'All three done.', [{ command: 'ls', exit_code: 2 }]])
+  const ends = events.filter((event) => event.type === 'turn.completed').map((event) => [event.thread_id, event.inferred])
+  assert.deepEqual(ends, [['sub-a', false], ['sub-b', false], ['sub-c', false], ['thr-1', false]])
+  assert.equal(events.filter((event) => event.type === 'thread.started').length, 3)
+})
+
+test('a failed turn carries its codexErrorInfo as the error kind', async (t) => {
+  const { sessions, events, note } = setup(t)
+  await sessions.start(task)
+  const error = { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded', additionalDetails: null }
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-1', 'failed', error) })
+  const kind = { kind: 'usageLimitExceeded', message: 'You have hit your usage limit.' }
+  assert.deepEqual([sessions.report('cx-1')?.state, sessions.report('cx-1')?.error], ['failed', kind])
+  const last = { type: 'turn.completed', session_id: 'cx-1', thread_id: 'thr-1', turn_id: 'turn-1', status: 'failed', inferred: false, error: kind }
+  assert.deepEqual(events.at(-1), last)
+})
+
+test('threads outside the allow-list are ignored', async (t) => {
+  const { sessions, events, note } = setup(t)
+  await sessions.start(task)
+  const seen = events.length
+  await note('thread/started', { thread: { id: 'title-1', parentThreadId: null, source: 'appServer' } })
+  await note('thread/started', { thread: { id: 'review-1', parentThreadId: 'thr-1', source: { subAgent: 'review' } } })
+  for (const threadId of ['title-1', 'review-1', 'elsewhere']) {
+    await note('item/completed', { threadId, turnId: 'x', item: message('Not ours.') })
+    await note('turn/completed', { threadId, turn: ended('x') })
+  }
+  const report = sessions.report('cx-1')
+  assert.deepEqual([events.length, report?.state, report?.final_message, report?.subagents], [seen, 'running', null, []])
+})
+
+test('a final answer that came before turn/start answered ends the turn 250 ms on with no turn/completed', async (t) => {
+  const { client, sessions, events } = setup(t)
+  await client.request('fake/before', { method: 'turn/start', notifications: [{ method: 'item/completed', params: onRoot(message('Done.')) }] })
+  await sessions.start(task)
+  assert.deepEqual([sessions.report('cx-1')?.final_message, sessions.report('cx-1')?.state], ['Done.', 'running'])
+  await sleep(100)
+  assert.equal(sessions.report('cx-1')?.state, 'running')
+  await sleep(300)
+  assert.deepEqual([sessions.report('cx-1')?.state, events.at(-1)?.type, events.at(-1)?.inferred], ['completed', 'turn.completed', true])
+})
