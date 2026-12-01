@@ -8,6 +8,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentReportInput, AgentSpawnInput, EngineInterface, On, TurnCompleteInput } from 'claude-code'
 import type { Graph, GraphNode, NodeStatus } from '../types'
+import { addHandoffs, handoffsOf } from './flows'
 
 /** A bridge event as /events gives it (plan 7.2). */
 export type GraphEvent = { seq?: number; at?: string; type: string; [field: string]: unknown }
@@ -285,6 +286,7 @@ export async function readGraph($: EngineInterface): Promise<Graph> {
 
 export async function graphEvents($: EngineInterface, events: readonly GraphEvent[]): Promise<void> {
   await change($, (g, now) => reduceBridgeEvents(g, events, now))
+  await addHandoffs($, handoffsOf(events))
 }
 
 export async function graphSnapshot($: EngineInterface, snapshot: object): Promise<void> {
@@ -308,11 +310,13 @@ export async function resetGraph($: EngineInterface): Promise<void> {
 /** From agents.ts's agent.spawn hook, since a plugin hooks an event once. */
 export async function graphSpawn($: EngineInterface, e: AgentSpawnInput, agentId: string, model: string): Promise<void> {
   await change($, (g, now) => reduceAgentSpawn(g, { ...e, agentId, model }, now))
+  await addHandoffs($, [{ id: `a:${agentId}`, up: false, tone: 'claude' }])
 }
 
 /** From agents.ts's agent.report hook. */
 export async function graphReport($: EngineInterface, e: AgentReportInput): Promise<void> {
   await change($, (g, now) => reduceAgentReport(g, e, now))
+  await addHandoffs($, e.status === 'completed' ? [{ id: `a:${e.agentId}`, up: true, tone: 'ok' }] : [])
 }
 
 export function addGraphHooks(on: On): void {

@@ -1,6 +1,7 @@
 import type { AgentInfo, On, ProcessRunResult, RegisteredToolSpec } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { callTool } from './fake-bridge'
 
 // The test hooks stand for the machine: `codex --version`, git, df and the
 // bridge launcher answer $.process.run, a pretend bridge answers $.http.fetch,
@@ -84,7 +85,7 @@ async function boot($: Engine, on: On, set?: (w: ReturnType<typeof machine>) => 
 
 /** One tool call as a loop makes it, `main`'s unless an agent id is given; its JSON result. */
 async function use($: Engine, name: string, input: object = {}, agentId?: string): Promise<Record<string, any>> {
-  const done = await $.tool.call({ tool: tool(name), ...input, ...(agentId === undefined ? {} : { agentId }) })
+  const done = await callTool($, { tool: tool(name), ...input, ...(agentId === undefined ? {} : { agentId }) })
   if (done.deny !== undefined) throw new Error(`refused: ${done.deny}`)
   return JSON.parse(String(done.result)) as Record<string, any>
 }

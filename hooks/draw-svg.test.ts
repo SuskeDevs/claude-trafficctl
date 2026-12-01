@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
-import { escapeXml, SVG_LAYOUT, SVG_MAX, svgAlt, svgSource } from './draw-svg'
-import type { Flow } from './draw-svg'
+import { escapeXml, iconPaths, SVG_LAYOUT, SVG_MAX, svgAlt, svgSource } from './draw-svg'
+import type { Flow, Icons } from './draw-svg'
 import { layout } from './layout'
 
 /** A small XML check, as no parser is at hand here: tags nest and close, one root, attributes quoted once each, no bare & or <. */
@@ -40,7 +40,8 @@ const MOCKUP = [
   node('map', 'cx1', 'codex-sub', 'working', { role: 'explorer' }), node('tst', 'cx1', 'codex-sub', 'failed', { role: 'worker', model: undefined }),
   node('cx2', 'rate', 'codex', 'working'), node('bench', 'cx2', 'codex-sub', 'done', { role: 'worker' }),
 ]
-const draw = (nodes: GraphNode[], columns = 200, selected?: string, flows: Flow[] = []) => svgSource(layout(nodes, columns, SVG_LAYOUT), nodes, selected, flows)
+const draw = (nodes: GraphNode[], columns = 200, selected?: string, flows: Flow[] = [], icons?: Icons) =>
+  svgSource(layout(nodes, columns, SVG_LAYOUT), nodes, selected, flows, icons)
 const groups = (src: string) => [...src.matchAll(/<g class="(node [^"]*)"/g)].map((m) => m[1])
 const count = (src: string, part: string) => src.split(part).length - 1
 
@@ -121,4 +122,32 @@ test('60 nodes with long texts stay under the cap in full; past the cap the draw
   expect(drawn).toBeGreaterThan(100)
   expect(huge).toContain(`<text class="more" x="0" y="`)
   expect(huge).toContain(`>${1500 - drawn} more not drawn; the list below has every node</text>`)
+})
+
+test('an icon file is cut to its paths with drawing attributes only, and each node draws the icon of its kind before the label', () => {
+  const file = '<svg viewBox="0 0 24 24" fill-rule="evenodd" onload="a()"><title>Mark</title><script>alert(1)</script><image href="data:x"/><use href="#a"/>' +
+    '<path id="a" d="M1 2l3 4z" fill="url(#g)" onclick="b()" style="fill:red" clip-rule="evenodd"/><path d=\'M0 0h1\'/>' +
+    '<path fill="#D97757" d="M5 5h1z" fill-rule="nonzero"></path><path d="M9 9L&#9;"/></svg>'
+  expect(iconPaths(file)).toBe('<path d="M1 2l3 4z" clip-rule="evenodd" fill-rule="evenodd"/><path fill="#D97757" d="M5 5h1z" fill-rule="nonzero"/>')
+  expect(iconPaths(`<svg><path d="${'M1 1'.repeat(600)}"/></svg>`)).toBe('')
+  const icons: Icons = { main: '<path d="M0 0h24v24z"/>', claude: '<path d="M1 1h22v22z" fill="#D97757"/>', codex: '<path d="M2 2h20v20z"/>' }
+  const src = draw(MOCKUP, 200, undefined, [], icons)
+  expect(xmlProblem(src)).toBeUndefined()
+  expect([count(src, '<svg class="ic ic-main"'), count(src, '<svg class="ic ic-claude"'), count(src, '<svg class="ic ic-codex"')]).toEqual([1, 3, 5])
+  expect(src).toContain('<svg class="ic ic-codex" x="9" y="10" width="13" height="13" viewBox="0 0 24 24"><path d="M2 2h20v20z"/></svg><text class="lbl" x="26" y="21">cx1</text>')
+  expect(src).toContain('.ic{fill:currentColor;color:var(--fg)}.ic-main{color:var(--claude)}')
+  expect(src).not.toMatch(/href|url\(/)
+  expect(draw(MOCKUP)).toContain('<text class="lbl" x="12" y="21">cx1</text>')
+})
+
+// iconPaths makes the shipped files 254 (Claude Code), 1,546 (Claude) and 1,517 (OpenAI) characters long.
+const sized = (length: number) => `<path d="${'0'.repeat(length - 12)}"/>`
+
+test('with icons as long as the shipped ones, 60 nodes are all drawn under the cap: in full with short texts, lean with the longest', () => {
+  const icons: Icons = { main: sized(254), claude: sized(1546), codex: sized(1517) }
+  const plain = big(60).map((n) => ({ ...n, label: n.id, activity: 'running npm test in the repo', role: undefined, approvals: 0 }))
+  for (const [nodes, full] of [[plain, true], [big(60), false]] as const) {
+    const src = draw(nodes, 400, undefined, [], icons)
+    expect([src.length <= SVG_MAX, groups(src).length, count(src, '<svg class="ic '), src.includes('class="meta"'), xmlProblem(src)]).toEqual([true, 60, 60, full, undefined])
+  }
 })

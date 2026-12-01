@@ -73,7 +73,10 @@ async function run() {
     const sessions = createSessions({
         request: (method, params, ms) => client?.request(method, params, ms) ?? Promise.reject(new RpcError('exited', `app-server not running, ${method} not sent`)),
         respondError: (id, code, text) => client?.respondError(id, code, text),
-    }, { emit: log.append, saveFinal: log.final, onServerRequest: (request, sessionId) => void approvals.open(request, sessionId) });
+    }, {
+        emit: log.append, saveFinal: log.final, onServerRequest: (request, sessionId) => void approvals.open(request, sessionId),
+        onStopped: (sessionId) => approvals.cancelSession(sessionId),
+    });
     // A denial's reason is steered into the session's running root turn, or a subagent's own turn
     // when the request came from one. Both write turn/steer before their first await, which approvals.answer counts on.
     const approvals = createApprovals({

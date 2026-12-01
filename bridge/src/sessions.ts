@@ -114,6 +114,8 @@ export function createSessions(
     onServerRequest?: (request: ServerRequest, sessionId: string | undefined) => void
     // Saves a turn's full final message and returns the file, which becomes log_path.
     saveFinal?: (sessionId: string, turnId: string, text: string) => string
+    // A stop went through: what still waits on the session is answered (approvals' cancelSession).
+    onStopped?: (sessionId: string) => void
   },
 ) {
   const now = options.now ?? Date.now
@@ -393,6 +395,7 @@ export function createSessions(
       for (const [threadId, owner] of byThread) if (owner === s) byThread.delete(threadId)
       emit(s, 'session.closed')
     }
+    options.onStopped?.(id)
     return s.r.state
   }
 

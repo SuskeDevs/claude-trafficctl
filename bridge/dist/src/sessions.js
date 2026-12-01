@@ -357,6 +357,7 @@ export function createSessions(client, options) {
                     byThread.delete(threadId);
             emit(s, 'session.closed');
         }
+        options.onStopped?.(id);
         return s.r.state;
     }
     return {

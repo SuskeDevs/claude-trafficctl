@@ -1,9 +1,11 @@
-// The Swarm pane (plan 11.1 and 11.4). On the terminal: a header with the
-// counts, Codex usage and the saved defaults; the graph as a Raster of
-// box-drawing characters from 44 columns, a text tree below that and in the
-// inline seat; the node list as Buttons with hotkeys, which is the picker; and
-// the picked node's details. Read-only: nothing here sends text to an agent or
-// answers an approval. The other surfaces get their drawing in slice 13.
+// The Swarm pane (plan 11.1, 11.3 and 11.4): a header with the counts, Codex
+// usage and the saved defaults; the drawing; the node list as Buttons with
+// hotkeys, which is the picker; and the picked node's details. The drawing is a
+// Raster of box-drawing characters on the terminal from 44 columns, a text tree
+// below that and in the inline seat, and an Svg with the product icons on the
+// desktop, VS Code and mobile, where a minimized pane shows the widget glance.
+// A Button or Text row cannot hold an Svg, so the list keeps the ✻ and ✾ glyphs.
+// Read-only: nothing here sends text to an agent or answers an approval.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, ThemeKey } from 'claude-code'
@@ -13,20 +15,24 @@ import { describe } from './approvals'
 import { callIfUp } from './bridge-client'
 import { getDefaults } from './defaults'
 import { RASTER_BOX, rasterCells } from './draw-raster'
+import { iconPaths, SVG_LAYOUT, svgAlt, svgSource } from './draw-svg'
+import type { Icons } from './draw-svg'
 import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, oneLine, textTree, treeRows } from './draw-text'
+import { recentFlows } from './flows'
 import { isLive, readGraph } from './graph'
 import { layout } from './layout'
+import { widgetGlance } from './widget'
 
 export const PANE = 'swarm'
 // rows is what the inline seat asks for, columns what the dock asks for.
 const OPEN = { id: PANE, title: 'Swarm', rows: 14, columns: 64 } as const
 const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
 const RASTER_FROM = 44
-const PLACEHOLDER = 'The drawing for this surface arrives in slice 13'
 const selected = atom({ plugin: 'codex-swarm', key: 'selected' } as const, 'main')
 const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as const, false)
 /** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
 let fullscreen: boolean | undefined
+let icons: Promise<Icons | undefined> | undefined
 
 type Report = { thread_id: string; final_message: string | null; log_path: string | null }
 
@@ -88,6 +94,16 @@ async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[str
   return rows.filter((row): row is [string, string] => row[1] !== undefined && row[1] !== '')
 }
 
+/** The node icons, read once from the plugin's assets and cut to their paths; none when a file cannot be read. */
+function readIcons($: EngineInterface): Promise<Icons | undefined> {
+  const one = async (file: string): Promise<string> => iconPaths(await $.fs.read(`${$.plugin.root}/assets/icons/${file}`))
+  icons ??= Promise.all([one('claudecode.svg'), one('claude-color.svg'), one('openai.svg')]).then(([main, claude, codex]) => ({ main, claude, codex }), (err: unknown) => {
+    $.ui.log(`reading the node icons failed: ${String(err)}`, { to: 'debug' })
+    return undefined
+  })
+  return icons
+}
+
 async function viewTranscript($: EngineInterface, agentId: string): Promise<void> {
   const shown = await $.ui.view({ agentId })
   if (shown.deny !== undefined) $.ui.toast(`No transcript to show: ${shown.deny}`)
@@ -145,16 +161,21 @@ export function addPaneHooks(on: On): void {
       </Text>
     )
     const tree = textTree(g.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
-    let drawing = [<Text dimColor>{PLACEHOLDER}</Text>]
+    let drawing = tree
     if (e.surface === 'terminal') {
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
-      if (e.props.bodyColumns < RASTER_FROM) drawing = tree
-      else {
+      if (e.props.bodyColumns >= RASTER_FROM) {
         const { Raster } = $.ui.resolve(e)
         const r = rasterCells(layout(g.nodes, e.props.bodyColumns, RASTER_BOX), g.nodes, node?.id)
         drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
       }
-    } else if (e.props.placement === 'widget') return <Box flexDirection="column">{header}{drawing}</Box>
+    } else if (e.props.placement === 'widget') return widgetGlance(g, $.ui.resolve(e))
+    else {
+      const { Svg } = $.ui.resolve(e)
+      const flows = recentFlows(g.nodes, await $.clock.now())
+      const source = svgSource(layout(g.nodes, e.props.bodyColumns, SVG_LAYOUT), g.nodes, node?.id, flows, await readIcons($))
+      drawing = [<Svg source={source} alt={svgAlt(g.nodes)} isInteractive />]
+    }
 
     const defaults = await defaultsLine($)
     const list = treeRows(g.nodes).map(({ node: n, depth }, i) => (

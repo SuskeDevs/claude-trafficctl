@@ -17,7 +17,7 @@ export type OnEvents = (events: BridgeEvent[]) => unknown
 const LAUNCH_TIMEOUT_MS = 10_000
 const POLL_SECONDS = 25
 const MAX_BACKOFF_MS = 30_000
-export const VERSION_TOAST = 'codex-swarm was updated while its bridge runs: run /swarm stop, then carry on.'
+export const VERSION_TOAST = "codex-swarm was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one."
 
 const UNKNOWN: Availability = { state: 'unknown', reason: null, retryAfter: null }
 const generation = atom({ plugin: 'codex-swarm', key: 'generation' } as const, 0)

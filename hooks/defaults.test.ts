@@ -2,6 +2,7 @@ import type { AgentSpawnInput, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { USAGE } from './commands'
+import { callTool } from './fake-bridge'
 
 // The test hooks stand for the machine: a store, a pretend bridge that answers
 // only once it is up (launched, or up before the session starts), and the
@@ -60,7 +61,7 @@ async function boot($: Engine, on: On, w0: { up?: boolean; stored?: object } = {
 
 const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } } as const
 const swarm = async ($: Engine, args: string) => (await $.command.run({ command: 'swarm', args, ...TYPED })).text
-const use = async ($: Engine, name: string, input: object = {}) => JSON.parse(String((await $.tool.call({ tool: `mcp__codex-swarm__${name}`, ...input })).result))
+const use = async ($: Engine, name: string, input: object = {}) => JSON.parse(String((await callTool($, { tool: `mcp__codex-swarm__${name}`, ...input })).result))
 const bodies = (w: { fetches: string[] }, route: string) => w.fetches.filter((f) => f.startsWith(`${route} `)).map((f) => JSON.parse(f.slice(route.length + 1)))
 
 test('/swarm default sets, shows and resets each default, and launches no bridge to check them', async ($, on) => {

@@ -19,8 +19,10 @@ test('the glance: counts, at most four running nodes with what needs the person 
   expect(glance(GRAPH)).toEqual({
     counts: '5 running, 2 done',
     rows: [
-      { label: 'auth-refactor', status: 'needs approval', mark: 'warning' }, { label: 'auth', status: 'working', mark: 'claude' },
-      { label: 'mapper', status: 'working', mark: 'suggestion' }, { label: 'rate-limiter', status: 'working', mark: 'suggestion' },
+      { label: 'auth-refactor', status: 'needs approval', mark: 'warning', glyph: '✾', kind: 'suggestion' },
+      { label: 'auth', status: 'working', mark: 'claude', glyph: '✻', kind: 'claude' },
+      { label: 'mapper', status: 'working', mark: 'suggestion', glyph: '✾', kind: 'suggestion' },
+      { label: 'rate-limiter', status: 'working', mark: 'suggestion', glyph: '✾', kind: 'suggestion' },
     ],
     more: 1,
     approval: '1 approval waiting: auth-refactor',
@@ -35,12 +37,11 @@ const WIDGET = {
 
 test('the widget draws the glance with theme keys: counts, four rows and the approval line; nothing running says so', async ($, on) => {
   let g = GRAPH
-  // Stands for the pane's hook, which slice 13b points at widgetGlance when the placement is a widget.
   on('ui.render', { component: 'Pane', requestId: 'glance-test' }, ($, e) => widgetGlance(g, $.ui.resolve(e)))
   let ui = await $.ui.mount({ ...WIDGET, surface: 'desktop' })
   const texts = async () => (await ui.findAll({ type: 'Text', text: /./ })).filter((t) => t.props.wrap !== undefined || t.props.bold === true).map((t) => t.text)
   expect(await texts()).toEqual([
-    'Swarm  5 running, 2 done', 'Swarm', '● auth-refactor needs approval', '● auth working', '● mapper working', '● rate-limiter working',
+    'Swarm  5 running, 2 done', 'Swarm', '✾ ● auth-refactor needs approval', '✻ ● auth working', '✾ ● mapper working', '✾ ● rate-limiter working',
     '1 approval waiting: auth-refactor',
   ])
   expect((await ui.find({ type: 'Text', text: 'and 1 more' }))?.props.color).toBe('inactive')

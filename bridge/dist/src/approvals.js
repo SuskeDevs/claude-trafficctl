@@ -1,6 +1,6 @@
 // Approvals: Codex's requests for permission or an answer, held until the session's owner, or the
 // person through the plugin, answers (plan 8.5, section 9). A Codex subagent's request goes to its
-// root session's owner. Nothing here answers on a timer.
+// root session's owner. Nothing here answers on a timer; a stop the owner asked for cancels what is open.
 import { line } from './log.js';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 // approve_for_session takes acceptForSession when Codex offers it or lists nothing, else the
@@ -46,6 +46,14 @@ function responseFor({ request }, { decision, answers }) {
         default:
             throw fail('bad_input', `${request.method} takes no answer`);
     }
+}
+// What Codex is told when the session's stop makes a request moot: cancel, no permissions, no answers.
+function cancelled(request) {
+    if (request.method === 'item/permissions/requestApproval')
+        return { permissions: {}, scope: 'turn' };
+    if (request.method === 'item/tool/requestUserInput')
+        return { answers: {} };
+    return { decision: 'cancel' };
 }
 export function createApprovals(options) {
     const now = options.now ?? Date.now;
@@ -134,7 +142,7 @@ export function createApprovals(options) {
             if (h.closed === 'answered')
                 throw fail('already_answered', `${id} was already answered`);
             if (h.closed !== undefined)
-                throw fail('gone', `${id} is gone: ${h.closed === 'resolved' ? 'Codex withdrew it' : 'the app-server exited'}`);
+                throw fail('gone', `${id} is gone: ${h.closed === 'resolved' ? 'Codex withdrew it' : h.why ?? 'the app-server exited'}`);
             const { result, applied } = responseFor(h, input);
             close(h, 'answered', { decision: input.decision, applied, by: input.by, caller: input.caller, reason: input.reason });
             // The steer is written before the decline: while Codex waits on this request the turn is
@@ -178,5 +186,16 @@ export function createApprovals(options) {
         // The app-server exited, and its requests with it.
         lostAll: (reason) => { for (const h of pending())
             close(h, 'gone', { reason }); },
+        // The owner stopped the session (interrupt or close): each request still open on it is
+        // answered as cancelled, so the app-server is not left waiting, and closes as gone.
+        cancelSession(sessionId) {
+            const open = pending().filter((h) => h.a.session_id === sessionId);
+            for (const h of open) {
+                options.respond(h.request.id, cancelled(h.request));
+                h.why = 'its session was stopped';
+                close(h, 'gone', { reason: h.why });
+            }
+            return open.map((h) => h.a.approval_id);
+        },
     };
 }

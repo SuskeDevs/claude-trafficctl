@@ -1,13 +1,13 @@
 // Approvals: Codex's requests for permission or an answer, held until the session's owner, or the
 // person through the plugin, answers (plan 8.5, section 9). A Codex subagent's request goes to its
-// root session's owner. Nothing here answers on a timer.
+// root session's owner. Nothing here answers on a timer; a stop the owner asked for cancels what is open.
 import { line } from './log.ts'
 import type { RequestId } from './protocol/RequestId.d.ts'
 import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
 import type { ServerRequest } from './protocol/ServerRequest.d.ts'
 import type {
-  CommandExecutionApprovalDecision, GrantedPermissionProfile, McpServerElicitationRequestResponse, PermissionsRequestApprovalResponse,
-  RequestPermissionProfile, ToolRequestUserInputResponse,
+  CommandExecutionApprovalDecision, CommandExecutionRequestApprovalResponse, FileChangeRequestApprovalResponse, GrantedPermissionProfile,
+  McpServerElicitationRequestResponse, PermissionsRequestApprovalResponse, RequestPermissionProfile, ToolRequestUserInputResponse,
 } from './protocol/v2/index.d.ts'
 
 export type Decision = 'approve' | 'approve_for_session' | 'deny' | 'escalate'
@@ -22,7 +22,7 @@ export type AnswerInput = { decision: Decision; reason: string; answers?: unknow
 export type Approvals = ReturnType<typeof createApprovals>
 // What the approvals need to know about a session; a SessionReport fits.
 type SessionView = { owner: string; thread_id: string; subagents: { thread_id: string; nickname: string | null }[] }
-type Held = { a: Omit<Approval, 'age_s'>; request: ServerRequest; openedAt: number; closed?: 'answered' | 'resolved' | 'gone' }
+type Held = { a: Omit<Approval, 'age_s'>; request: ServerRequest; openedAt: number; closed?: 'answered' | 'resolved' | 'gone'; why?: string }
 
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code })
 
@@ -67,6 +67,13 @@ function responseFor({ request }: Held, { decision, answers }: AnswerInput): { r
     default:
       throw fail('bad_input', `${request.method} takes no answer`)
   }
+}
+
+// What Codex is told when the session's stop makes a request moot: cancel, no permissions, no answers.
+function cancelled(request: ServerRequest): unknown {
+  if (request.method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn' } satisfies PermissionsRequestApprovalResponse
+  if (request.method === 'item/tool/requestUserInput') return { answers: {} } satisfies ToolRequestUserInputResponse
+  return { decision: 'cancel' } satisfies CommandExecutionRequestApprovalResponse & FileChangeRequestApprovalResponse
 }
 
 export function createApprovals(options: {
@@ -159,7 +166,7 @@ export function createApprovals(options: {
     async answer(id: string, input: AnswerInput): Promise<{ approval_id: string; applied: string; by: string }> {
       const h = find(id)
       if (h.closed === 'answered') throw fail('already_answered', `${id} was already answered`)
-      if (h.closed !== undefined) throw fail('gone', `${id} is gone: ${h.closed === 'resolved' ? 'Codex withdrew it' : 'the app-server exited'}`)
+      if (h.closed !== undefined) throw fail('gone', `${id} is gone: ${h.closed === 'resolved' ? 'Codex withdrew it' : h.why ?? 'the app-server exited'}`)
       const { result, applied } = responseFor(h, input)
       close(h, 'answered', { decision: input.decision, applied, by: input.by, caller: input.caller, reason: input.reason })
       // The steer is written before the decline: while Codex waits on this request the turn is
@@ -204,5 +211,17 @@ export function createApprovals(options: {
 
     // The app-server exited, and its requests with it.
     lostAll: (reason: string): void => { for (const h of pending()) close(h, 'gone', { reason }) },
+
+    // The owner stopped the session (interrupt or close): each request still open on it is
+    // answered as cancelled, so the app-server is not left waiting, and closes as gone.
+    cancelSession(sessionId: string): string[] {
+      const open = pending().filter((h) => h.a.session_id === sessionId)
+      for (const h of open) {
+        options.respond(h.request.id, cancelled(h.request))
+        h.why = 'its session was stopped'
+        close(h, 'gone', { reason: h.why })
+      }
+      return open.map((h) => h.a.approval_id)
+    },
   }
 }

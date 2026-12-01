@@ -97,6 +97,13 @@ test('an agent that ends hands its open sessions to its parent, or main, and its
   expect(posts(b, '/owners/transfer')).toEqual([{ from: 'a2', to: 'a1' }, { from: 'a1', to: 'main' }, { from: 'a3', to: 'main' }, { from: 'a4', to: 'main' }])
 })
 
+test('after a reload the snapshot\'s tree is restored before the bridge is noted up, so a spawn posts the old agents with the new', async ($, on) => {
+  const b = await bootBridge($, on, { agents: [{ id: 'old1', parentId: null }] })
+  expect(posts(b, '/agents')).toEqual([])
+  await spawn($, 'old1')
+  expect(posts(b, '/agents')).toEqual([{ agents: [{ id: 'old1', parentId: null }, { id: 'a1', parentId: 'old1' }] }])
+})
+
 // A test file holds its own copy of agents.ts, one with no tree yet, as the module after a reload is.
 test('after a reload the tree comes back from the snapshot, and agents known here keep their place', () => {
   const tree = [{ id: 'old1', parentId: null }, { id: 'old2', parentId: 'old1' }]

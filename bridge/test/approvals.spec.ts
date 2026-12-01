@@ -96,15 +96,17 @@ function wired(t: TestContext) {
     onNotification: (n) => [approvals.onNotification(n), sessions.onNotification(n)],
     onServerRequest: (request) => sessions.onServerRequest(request),
   })
-  const sessions = createSessions(client, { emit: (event) => void events.push(event), onServerRequest: (request, id) => void approvals.open(request, id) })
+  const sessions = createSessions(client, {
+    emit: (event) => void events.push(event), onServerRequest: (request, id) => void approvals.open(request, id), onStopped: (id) => approvals.cancelSession(id),
+  })
   const approvals: Approvals = createApprovals({
     respond: client.respond, respondError: client.respondError, emit: (event) => void events.push(event),
     session: sessions.report, steer: (id, text) => sessions.send(id, { message: text, mode: 'steer' }), steerThread: sessions.steerThread,
   })
   t.after(() => client.close(200))
   // Codex's request; it settles with our answer once one is sent.
-  const request = (threadId: string, turnId: string) =>
-    client.request<{ answer: { result?: unknown } }>('fake/serverRequest', { method: command, params: { kind: 'command', threadId, turnId } })
+  const request = (threadId: string, turnId: string, method = command, params: object = { kind: 'command' }) =>
+    client.request<{ answer: { result?: unknown } }>('fake/serverRequest', { method, params: { ...params, threadId, turnId } })
   const opened = async (count: number) => { for (let i = 0; i < 50 && approvals.all().length < count; i++) await sleep(10) }
   return { client, sessions, approvals, events, request, opened, note: (method: string, params: object) => client.request('fake/notify', { method, params }) }
 }
@@ -178,4 +180,26 @@ test('replays of live runs c and e build their Approvals, and deny gives the dec
     assert.deepEqual([sent, steers], [[[expected?.id, expected?.result]], [[target, 'Denied: Network stays off.']]])
     assert.deepEqual([approvals.all(), sessions.report('cx-1')?.state], [[], end])
   }
+})
+
+test('a stop answers what is still open on that session as cancelled and closes it as gone; another session keeps its request', async (t) => {
+  const { sessions, approvals, events, request, opened } = wired(t)
+  for (const task of ['One', 'Two']) await sessions.start({ owner: 'a-1', task, cwd: '/work/repo' })
+  const questions = [{ id: 'q1', header: 'Pick', question: 'Which?', isOther: false, isSecret: false, options: null }]
+  const asked = [
+    request('thr-1', 'turn-1'), request('thr-1', 'turn-1', 'item/fileChange/requestApproval', { itemId: 'f1' }),
+    request('thr-1', 'turn-1', 'item/permissions/requestApproval', { cwd: '/r', reason: 'net', permissions: { network: { enabled: true }, fileSystem: null } }),
+    request('thr-1', 'turn-1', 'item/tool/requestUserInput', { questions, isBlocking: true }),
+  ]
+  const other = request('thr-2', 'turn-2')
+  await opened(5)
+  assert.equal(await sessions.stop('cx-1', 'interrupt'), 'interrupted')
+  const results = (await Promise.all(asked)).map(({ answer }) => answer.result)
+  assert.deepEqual(results, [{ decision: 'cancel' }, { decision: 'cancel' }, { permissions: {}, scope: 'turn' }, { answers: {} }])
+  const closed = events.filter((event) => event.type === 'approval.closed').map((event) => [event.approval_id, event.how, event.reason])
+  assert.deepEqual(closed, ['ap-1', 'ap-2', 'ap-3', 'ap-4'].map((id) => [id, 'gone', 'its session was stopped']))
+  await assert.rejects(approvals.answer('ap-1', as('approve')), (error: Error) => code('gone')(error) && error.message === 'ap-1 is gone: its session was stopped')
+  assert.deepEqual(approvals.all().map((a) => [a.approval_id, a.session_id]), [['ap-5', 'cx-2']])
+  assert.equal((await approvals.answer('ap-5', as('approve'))).applied, 'accept')
+  assert.deepEqual((await other).answer.result, { decision: 'accept' })
 })

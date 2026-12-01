@@ -7,8 +7,17 @@ import { mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 type Route = (body: Record<string, unknown>, query: URLSearchParams) => object | Promise<object>
-export const tool = (name: string) => `mcp__codex-swarm__${name}` as const
+export const tool = <N extends string>(name: N) => `mcp__codex-swarm__${name}` as const
+/**
+ * $.tool.call for a tool named at run time. Typed loosely, so it checks with or
+ * without the tools' input types an interactive session lays in
+ * .claude-plugin/types/claude-code-mcp, which take each tool's exact name.
+ */
+export const callTool = ($: Engine, input: { tool: string; [arg: string]: unknown }) => ($.tool.call as (input: object) => ReturnType<Engine['tool']['call']>)(input)
 export const CORE = { plugin: 'engine', tier: 'core' } as const
+/** An icon file as read here: one path among a title, a script, a style and event handlers, which the pane must drop. */
+export const iconFile = (path: string) => `<svg viewBox="0 0 24 24" fill-rule="evenodd" onload="x()"><title>${path}</title><script>x()</script>` +
+  '<path d="M2 2h20v20z" style="fill:red" onclick="x()"/></svg>'
 
 /** `snapshot` adds to what GET /snapshot answers, read as the session starts, as after a reload. */
 export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
@@ -29,7 +38,7 @@ export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'feedc0ffee00-wait' }))
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } as Record<string, string>)[e.name] }))
-  on('fs.read', () => ({ value: '{ "version": "0.1.0" }' }))
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('.svg') ? iconFile(e.path) : '{ "version": "0.1.0" }' }))
   on('ui.log', (_, e) => (b.logs.push(e.text), { value: undefined }))
   on('ui.notify', (_, e) => (b.notified.push(e.text), { value: { isSent: false, reason: 'no-channel' } as const }))
   on('tool.register', (_, e) => ({ value: { tool: tool(e.name) } }))
@@ -61,7 +70,7 @@ export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
 
 /** One tool call as a loop makes it, main's unless an agent id is given; its JSON result. */
 export async function use($: Engine, name: string, input: object = {}, agentId?: string): Promise<Record<string, unknown>> {
-  const done = await $.tool.call({ tool: tool(name), ...input, ...(agentId === undefined ? {} : { agentId }) })
+  const done = await callTool($, { tool: tool(name), ...input, ...(agentId === undefined ? {} : { agentId }) })
   if (done.deny !== undefined) throw new Error(`refused: ${done.deny}`)
   return JSON.parse(String(done.result)) as Record<string, unknown>
 }

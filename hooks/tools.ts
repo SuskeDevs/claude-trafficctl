@@ -6,7 +6,7 @@
 // start and a new turn leave out (plan 11.7).
 
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
-import { noteBridgeUp } from './agents'
+import { noteBridgeUp, restoreAgentTree } from './agents'
 import type { Approval } from './approvals'
 import { decideByPerson, setApprovalSeconds, watchApprovals } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
@@ -144,14 +144,16 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
 
 /**
  * The bridge's /snapshot, read when the events loop starts (after a reload too):
- * approvals already open get their timers by age, the graph is rebuilt, and the
- * agent tree is posted without waiting for a tool call.
+ * approvals already open get their timers by age, the graph is rebuilt, the
+ * agent tree the bridge holds fills in what this module lost in a reload, and
+ * the tree is posted without waiting for a tool call.
  */
 export function onBridgeSnapshot($: EngineInterface): (snapshot: Reply) => Promise<void> {
   return async (snapshot) => {
     const open = (Array.isArray(snapshot.approvals) ? snapshot.approvals : []) as object[]
     watchApprovals($, open.map((approval) => ({ seq: 0, at: '', ...approval, type: 'approval.opened' })))
     await graphSnapshot($, snapshot)
+    restoreAgentTree(snapshot.agents)
     await noteBridgeUp($)
   }
 }

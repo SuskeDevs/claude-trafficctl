@@ -142,7 +142,7 @@ test('a bridge of another version shows the toast once and is kept', async ($, o
 
   expect(w.fetches.filter((f) => f === 'GET /health').length).toBe(5)
   expect(w.toasts).toEqual([VERSION_TOAST])
-  expect(VERSION_TOAST).toBe('codex-swarm was updated while its bridge runs: run /swarm stop, then carry on.')
+  expect(VERSION_TOAST).toBe("codex-swarm was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one.")
   expect(w.runs.length).toBe(1)
 })
 

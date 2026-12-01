@@ -2,8 +2,9 @@
 // scaled to pixels; boxes outlined in the Claude or Codex colour, dashed for a
 // Codex subagent, amber with a badge for open approvals; a status dot that pulses
 // and edges that move while a node works; a dot along an edge for a recent
-// hand-off; a <title> per node. Theme keys cannot reach an Svg, so it carries
-// Claude Code's default light and dark shades. Pure: no `$` and no state.
+// hand-off; a <title> per node; the product icon before each label. Theme keys
+// cannot reach an Svg, so it carries Claude Code's default light and dark
+// shades. Pure: no `$` and no state.
 
 import type { GraphNode, NodeKind, NodeStatus } from '../types'
 import type { Box, Edge, Layout, LayoutOptions } from './layout'
@@ -17,6 +18,8 @@ export const SVG_MAX = 131_072
 
 /** A hand-off to show: a report or an answer going down, an approval or a report coming up. */
 export type Flow = { from: string; to: string; tone: 'claude' | 'codex' | 'amber' | 'ok' }
+/** Each kind's icon as `<path>` markup on a 24 by 24 grid (from iconPaths): the main session's, a Claude agent's, a Codex thread's. */
+export type Icons = { main: string; claude: string; codex: string }
 
 const PAD = 12 // room around the boxes for the selection ring and the badge
 const INSET = 2 // pixels each box gives up on every side, so neighbours never touch
@@ -36,7 +39,7 @@ const STYLE = `.swarm{${LIGHT};font-family:system-ui,-apple-system,'Segoe UI',sa
   '.box{stroke-width:1.4}.k-main .box{fill:var(--surface);stroke:var(--fg)}' +
   '.k-claude .box{fill:var(--claude-soft);stroke:var(--claude)}.k-codex .box{fill:var(--codex-soft);stroke:var(--codex)}' +
   '.sub .box{stroke-dasharray:5 3}.appr .box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:2.6;stroke-dasharray:none}' +
-  '.end{opacity:.5}.ring{fill:none;stroke:var(--fg);stroke-width:1.6}' +
+  '.end{opacity:.5}.ring{fill:none;stroke:var(--fg);stroke-width:1.6}.ic{fill:currentColor;color:var(--fg)}.ic-main{color:var(--claude)}' +
   '.lbl{font-size:13px;font-weight:600;fill:var(--fg)}.meta,.more{font:11px ui-monospace,Menlo,Consolas,monospace;fill:var(--muted)}' +
   '.dot{fill:var(--muted)}.k-main .dot,.k-claude .dot{fill:var(--claude)}.k-codex .dot{fill:var(--codex)}' +
   '.s-queued .dot,.s-waiting .dot,.s-idle .dot,.s-failed .dot,.s-stopped .dot{fill:var(--muted)}.s-done .dot{fill:var(--ok)}.appr .dot{fill:var(--amber)}' +
@@ -55,8 +58,30 @@ export function escapeXml(text: string): string {
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&apos;')
 }
 
+const SAFE = new Set(['d', 'fill', 'fill-rule', 'clip-rule', 'fill-opacity', 'opacity'])
+const ICON_MOST = 2000
+
+/**
+ * An icon file cut down to its `<path>` elements, rebuilt with only the
+ * attributes that draw them, each value free of anything but words, numbers,
+ * `#`, dots, commas and minus signs (so no `url()`): no title, script, link,
+ * style or event attribute survives. The file's fill rule is carried down to
+ * its paths. Empty when nothing is left or it would pass ICON_MOST characters.
+ */
+export function iconPaths(file: string): string {
+  const attrs = (text: string) => [...text.matchAll(/([\w:-]+)\s*=\s*"([^"]*)"/g)]
+    .filter(([, key = '', value = '']) => SAFE.has(key) && /^[\w\s#.,-]*$/.test(value)).map(([, key = '', value = '']) => [key, value] as const)
+  const rules = attrs(/<svg\b([^>]*)>/.exec(file)?.[1] ?? '').filter(([key]) => key.endsWith('-rule'))
+  const paths = [...file.matchAll(/<path\b([^>]*)>/g)].map(([, inside = '']) => {
+    const own = attrs(inside)
+    const kept = [...own, ...rules.filter(([key]) => !own.some(([mine]) => mine === key))]
+    return kept.some(([key]) => key === 'd') ? `<path ${kept.map(([key, value]) => `${key}="${value}"`).join(' ')}/>` : ''
+  }).join('')
+  return paths.length > ICON_MOST ? '' : paths
+}
+
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, Math.max(1, most - 1))}…`)
-const kindClass = (kind: NodeKind): string => (kind === 'main' ? 'main' : kind === 'claude' || kind === 'workflow' ? 'claude' : 'codex')
+const kindClass = (kind: NodeKind): keyof Icons => (kind === 'main' ? 'main' : kind === 'claude' || kind === 'workflow' ? 'claude' : 'codex')
 const amber = (n: GraphNode): boolean => n.approvals > 0 || n.status === 'needs-approval'
 const tokens = (n: number): string => (n >= 1000 ? `${Math.round(n / 1000)}k tokens` : `${n} tokens`)
 
@@ -96,16 +121,21 @@ function pathOf(mode: Layout['mode'], e: Edge, p: Rect, c: Rect): string {
   return `M${x1} ${p.y + p.h}V${y2 - r}Q${x1} ${y2} ${x1 + r} ${y2}H${c.x}`
 }
 
-function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean): string {
-  const classes = ['node', `k-${kindClass(n.kind)}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
-  const label = cut(n.label, Math.max(4, Math.floor((r.w - 36) / 7.5)))
+function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: Icons | undefined): string {
+  const kind = kindClass(n.kind)
+  const icon = icons?.[kind] ?? ''
+  const at = icon === '' ? 12 : 26 // the label moves right of the icon
+  const y = lean ? r.h / 2 + 5 : 21
+  const classes = ['node', `k-${kind}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
+  const label = cut(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 7.5)))
   const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 13}">${escapeXml(cut(metaOf(n), Math.max(4, Math.floor((r.w - 20) / 6.7))))}</text>`
   const badge = n.approvals > 0
     ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="9"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
   return `<g class="${classes.filter((c) => c !== '').join(' ')}" transform="translate(${r.x} ${r.y})"><title>${escapeXml(titleOf(n, lean))}</title>` +
     (selected ? `<rect class="ring" x="-4" y="-4" width="${r.w + 8}" height="${r.h + 8}" rx="12"/>` : '') +
     `<rect class="box" width="${r.w}" height="${r.h}" rx="9"/><circle class="dot" cx="${r.w - 14}" cy="15" r="4.5"/>` +
-    `<text class="lbl" x="12" y="${lean ? r.h / 2 + 5 : 21}">${escapeXml(label)}</text>${meta}${badge}</g>`
+    (icon === '' ? '' : `<svg class="ic ic-${kind}" x="9" y="${y - 11}" width="13" height="13" viewBox="0 0 24 24">${icon}</svg>`) +
+    `<text class="lbl" x="${at}" y="${y}">${escapeXml(label)}</text>${meta}${badge}</g>`
 }
 
 function flowOf(f: Flow, mode: Layout['mode'], edges: readonly Edge[], rects: ReadonlyMap<string, Rect>): string {
@@ -119,7 +149,7 @@ function flowOf(f: Flow, mode: Layout['mode'], edges: readonly Edge[], rects: Re
 }
 
 /** One pass: the nodes in the layout's order, so each parent before its children, while they fit in `budget`. */
-function draw(l: Layout, nodes: readonly GraphNode[], selectedId: string | undefined, flows: readonly Flow[], lean: boolean, budget: number): string {
+function draw(l: Layout, nodes: readonly GraphNode[], selectedId: string | undefined, flows: readonly Flow[], lean: boolean, budget: number, icons?: Icons): string {
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const rects = new Map<string, Rect>()
   const into = new Map(l.edges.map((e) => [e.to, e]))
@@ -133,7 +163,7 @@ function draw(l: Layout, nodes: readonly GraphNode[], selectedId: string | undef
     const p = e === undefined ? undefined : rects.get(e.from)
     const live = MOVING.has(n.status) ? ' live' : ''
     const edge = e === undefined || p === undefined ? '' : `<path class="edge k-${kindClass(n.kind)}${live}${amber(n) ? ' appr' : ''}" d="${pathOf(l.mode, e, p, r)}"/>`
-    const box = nodeOf(n, r, n.id === selectedId, lean)
+    const box = nodeOf(n, r, n.id === selectedId, lean, icons)
     // Once one node does not fit, none after it is drawn, so no child shows without its parent.
     if (left > 0 || edges.length + boxes.length + edge.length + box.length > budget) {
       left += 1
@@ -156,16 +186,17 @@ function draw(l: Layout, nodes: readonly GraphNode[], selectedId: string | undef
 
 /**
  * The Svg source for the graph, at most SVG_MAX characters. `layout` is in
- * cells, from `layout(nodes, columns, SVG_LAYOUT)`. A graph too big for the cap
- * is drawn lean (labels only, short titles, no travelling dots), and past that
- * with as many nodes as fit and a line saying how many are left out.
+ * cells, from `layout(nodes, columns, SVG_LAYOUT)`. `icons`, when given, are
+ * drawn inline in each node, as an Svg holds no links. A graph too big for the
+ * cap is drawn lean (labels only, short titles, no travelling dots), and past
+ * that with as many nodes as fit and a line saying how many are left out.
  */
-export function svgSource(layout: Layout, nodes: readonly GraphNode[], selectedId?: string, recentFlows: readonly Flow[] = []): string {
-  const full = draw(layout, nodes, selectedId, recentFlows, false, Infinity)
+export function svgSource(layout: Layout, nodes: readonly GraphNode[], selectedId?: string, recentFlows: readonly Flow[] = [], icons?: Icons): string {
+  const full = draw(layout, nodes, selectedId, recentFlows, false, Infinity, icons)
   if (full.length <= SVG_MAX) return full
-  const lean = draw(layout, nodes, selectedId, [], true, Infinity)
+  const lean = draw(layout, nodes, selectedId, [], true, Infinity, icons)
   if (lean.length <= SVG_MAX) return lean
-  return draw(layout, nodes, selectedId, [], true, SVG_MAX - STYLE.length - 600)
+  return draw(layout, nodes, selectedId, [], true, SVG_MAX - STYLE.length - 600, icons)
 }
 
 /** The Svg's `alt`: what the drawing shows, in one line. */

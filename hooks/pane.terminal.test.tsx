@@ -4,9 +4,8 @@ import type { Engine } from 'claude-code/testing'
 import { bootBridge, CORE, posts } from './fake-bridge'
 
 const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
-type Surface = 'terminal' | 'desktop' | 'vscode' | 'mobile'
-const mount = ($: Engine, props: object = {}, surface: Surface = 'terminal') =>
-  $.ui.mount({ plugin: 'codex-swarm', surface, component: 'Pane', requestId: 'swarm', props: { ...PANE, ...props } as typeof PANE })
+const mount = ($: Engine, props: object = {}) =>
+  $.ui.mount({ plugin: 'codex-swarm', surface: 'terminal', component: 'Pane', requestId: 'swarm', props: { ...PANE, ...props } as typeof PANE })
 const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
 const swarm = async ($: Engine, args: string) => (await $.command.run({ command: 'swarm', args, ...TYPED })).text
 const APPROVAL = {
@@ -60,13 +59,6 @@ test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotk
   expect([await ui.find({ type: 'Raster' }), await ui.find({ type: 'Button' })]).toEqual([undefined, undefined])
   expect((await ui.find({ type: 'Text', text: /mapper/ }))?.text).toBe('   └─ ✾ ○ mapper  gpt-x low')
   await ui.unmount()
-
-  // Other surfaces keep the header, list and detail, and say their drawing comes later.
-  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
-    ui = await mount($, {}, surface)
-    expect(await ui.find({ type: 'Text', text: 'The drawing for this surface arrives in slice 13' })).toBeDefined()
-    await ui.unmount()
-  }
 })
 
 test('pressing a node shows its read-only detail: a transcript button for a Claude agent, the resume line for Codex', async ($, on) => {
