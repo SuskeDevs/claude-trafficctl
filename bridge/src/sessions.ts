@@ -17,7 +17,7 @@ export type FileChanged = { path: string; kind: 'add' | 'update' | 'delete'; add
 export type Subagent = { thread_id: string; nickname: string | null; role: string | null; state: 'running' | 'completed' | 'failed' | 'interrupted' }
 export type ErrorInfo = { kind: string; message: string }
 export type Tokens = { input: number; cached_input: number; output: number; reasoning: number; total: number; context_window: number }
-// log_path stays null until slice 4 writes the full final message to a file.
+// log_path is the file holding the turn's full final message, when the bridge saves one.
 export type SessionReport = {
   session_id: string; thread_id: string; name: string | null; owner: string; state: SessionState; model: string | null
   effort: string | null; cwd: string; sandbox: Sandbox; network: boolean; turn_id: string | null; final_message: string | null
@@ -105,6 +105,8 @@ export function createSessions(
     now?: () => number
     // Approvals and questions; sessionId is undefined for a thread not ours. With no hook they are refused.
     onServerRequest?: (request: ServerRequest, sessionId: string | undefined) => void
+    // Saves a turn's full final message and returns the file, which becomes log_path.
+    saveFinal?: (sessionId: string, turnId: string, text: string) => string
   },
 ) {
   const now = options.now ?? Date.now
@@ -157,6 +159,8 @@ export function createSessions(
     Object.assign(s, { ended: true, endedAt: now() })
     s.r.error = status === 'failed' ? (error ?? toError(null)) : null
     if (s.r.state !== 'closed') s.r.state = status === 'inProgress' ? 'completed' : status
+    const text = s.finalAnswer ?? s.lastMessage
+    if (text !== null && s.r.turn_id !== null) s.r.log_path = options.saveFinal?.(s.r.session_id, s.r.turn_id, text) ?? null
     emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error })
   }
 
@@ -242,7 +246,7 @@ export function createSessions(
     s.buffer = []
     try {
       const { turn } = await client.request<TurnStartResponse>('turn/start', params)
-      Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], model: model ?? s.r.model, effort: effort ?? s.r.effort })
+      Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], log_path: null, model: model ?? s.r.model, effort: effort ?? s.r.effort })
       Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined })
       s.files.clear()
       s.collabs.clear()

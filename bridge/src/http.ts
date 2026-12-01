@@ -15,6 +15,7 @@ export type Codex = {
 export type Bridge = {
   version: string; log: Log; sessions: Sessions; codex: () => Codex; codexVersion: () => string | null
   ensure: (refresh: boolean) => Promise<void> // starts the app-server if needed; refresh reads the account and limits again
+  polled: () => void // an /events poll came in, for the idle and orphan timers
   shutdown: (interrupt: boolean, why: string) => void
 }
 type Input = Record<string, unknown>
@@ -132,7 +133,9 @@ export function createHttp(bridge: Bridge) {
       const after = Number(query.after ?? 0)
       if (!Number.isInteger(after)) throw fail('bad_input', 'after must be a sequence number')
       const deadline = Date.now() + timeout(query, 25)
+      bridge.polled()
       while (log.after(after).length === 0 && Date.now() < deadline && !signal.aborted) await log.next(deadline - Date.now(), signal)
+      bridge.polled()
       const events = log.after(after)
       return { events, next: events.at(-1)?.seq ?? log.seq() }
     },

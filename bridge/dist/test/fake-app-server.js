@@ -75,10 +75,20 @@ function handle(message) {
         case 'turn/start': {
             turns += 1;
             const turn = { id: `turn-${turns}`, status: 'inProgress', items: [], error: null };
-            running.set(String(params.threadId), turn.id);
+            const { threadId } = params;
+            running.set(String(threadId), turn.id);
             for (const note of before.get(method) ?? [])
                 notify(note.method, note.params);
             before.delete(method);
+            // A task that starts with "finish:" ends 50 ms later with the rest as its final answer.
+            const text = String(params.input?.[0]?.text ?? '');
+            if (text.startsWith('finish:')) {
+                setTimeout(() => {
+                    running.delete(String(threadId));
+                    notify('item/completed', { threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'final', text: text.slice(7), phase: 'final_answer' } });
+                    notify('turn/completed', { threadId, turn: { ...turn, status: 'completed' } });
+                }, 50);
+            }
             return answer(id, { turn });
         }
         case 'account/read':

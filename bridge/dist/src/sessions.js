@@ -106,6 +106,9 @@ export function createSessions(client, options) {
         s.r.error = status === 'failed' ? (error ?? toError(null)) : null;
         if (s.r.state !== 'closed')
             s.r.state = status === 'inProgress' ? 'completed' : status;
+        const text = s.finalAnswer ?? s.lastMessage;
+        if (text !== null && s.r.turn_id !== null)
+            s.r.log_path = options.saveFinal?.(s.r.session_id, s.r.turn_id, text) ?? null;
         emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error });
     }
     function attach(thread) {
@@ -198,7 +201,7 @@ export function createSessions(client, options) {
         s.buffer = [];
         try {
             const { turn } = await client.request('turn/start', params);
-            Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], model: model ?? s.r.model, effort: effort ?? s.r.effort });
+            Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], log_path: null, model: model ?? s.r.model, effort: effort ?? s.r.effort });
             Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined });
             s.files.clear();
             s.collabs.clear();

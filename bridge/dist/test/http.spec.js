@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
+const launcher = fileURLToPath(new URL('../src/launch.js', import.meta.url));
 const fake = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
-const { version } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
 const alive = (pid) => {
     try {
         process.kill(pid, 0);
@@ -31,17 +30,15 @@ function folder(t) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
 }
-// Starts a bridge on the fake app-server, its output in bridge.log, and waits
-// for its socket. Whatever a test leaves running is killed by PID afterwards.
-async function launch(t) {
+// Launches a bridge on the fake app-server, as the plugin will. Whatever a test
+// leaves running is killed by PID afterwards.
+function launch(t, env = {}) {
     const dir = folder(t);
     const [socket, stateDir] = [join(dir, 'run', 'b.sock'), join(dir, 'state')];
-    const out = openSync(join(dir, 'bridge.log'), 'a');
-    const child = spawn(process.execPath, [main, '--socket', socket, '--session', 'test', '--state-dir', stateDir], {
-        stdio: ['ignore', out, out], env: { ...process.env, CODEX_SWARM_CODEX: JSON.stringify([process.execPath, fake]) },
+    const out = execFileSync(process.execPath, [launcher, '--socket', socket, '--session', 'test', '--state-dir', stateDir], {
+        encoding: 'utf8', timeout: 10_000, env: { ...process.env, CODEX_SWARM_CODEX: JSON.stringify([process.execPath, fake]), ...env },
     });
-    closeSync(out);
-    const started = { pid: child.pid, socket, version };
+    const started = JSON.parse(out);
     t.after(() => void (alive(started.pid) && process.kill(started.pid, 'SIGKILL')));
     const call = (method, path, body) => new Promise((resolve, reject) => {
         const req = request({ socketPath: socket, path, method }, (res) => {
@@ -51,21 +48,19 @@ async function launch(t) {
         });
         req.on('error', reject).end(body === undefined ? undefined : JSON.stringify(body));
     });
-    for (const end = Date.now() + 5000; !(await call('GET', '/snapshot').then(() => true, () => false)) && Date.now() < end;)
-        await sleep(50);
     const file = (...parts) => readFileSync(join(stateDir, ...parts), 'utf8');
-    return { ...started, stateDir, call, file, log: () => readFileSync(join(dir, 'bridge.log'), 'utf8') };
+    return { ...started, stateDir, call, file };
 }
 const types = (reply) => reply.events.map((event) => event.type);
-test('the bridge serves every route, and /shutdown interrupts and exits', async (t) => {
-    const b = await launch(t);
+test('the launcher starts a bridge that serves every route, and /shutdown interrupts and exits', async (t) => {
+    const b = launch(t);
     assert.equal(b.file('pid').trim(), String(b.pid));
     assert.deepEqual([statSync(b.stateDir).mode & 0o777, statSync(dirname(b.socket)).mode & 0o777], [0o700, 0o700]);
     const health = await b.call('GET', '/health');
     assert.deepEqual([health.ok, health.version, health.pid, health.codexVersion, health.running], [true, b.version, b.pid, '0.0.0', 0]);
     const resetsAt = new Date(1_800_000_000_000).toISOString();
     assert.deepEqual(health.codex, { state: 'ready', reason: null, resetsAt, plan: 'pro', usedPercent: 2, windowMins: 10080 });
-    const appServer = Number(/app-server (\d+) started/.exec(b.log())?.[1]);
+    const appServer = Number(/app-server (\d+) started/.exec(b.file('bridge.log'))?.[1]);
     const start = { owner: 'a-2', task: 'Keep going', cwd: '/work/repo' };
     assert.deepEqual([(await b.call('POST', '/sessions', start)).session.session_id, (await b.call('GET', '/nowhere')).status], ['cx-1', 404]);
     const bad = await b.call('POST', '/sessions', { owner: 'main', cwd: '/work/repo' });
@@ -96,14 +91,39 @@ test('the bridge serves every route, and /shutdown interrupts and exits', async 
     assert.equal((await b.call('GET', '/wait?owner=main&ids=cx-1')).reason, 'completed');
     await b.call('POST', '/sessions', { ...start, owner: 'main' });
     assert.deepEqual(await b.call('GET', '/wait?owner=main&ids=cx-2&timeout=0.3'), { status: 200, ok: true, reason: 'timeout' });
+    // A finished turn's full final message is saved, and log_path points at it.
+    await b.call('POST', '/sessions', { ...start, task: 'finish:All done.' });
+    const done = await b.call('GET', '/wait?owner=a-2&ids=cx-3&timeout=5');
+    assert.deepEqual([done.reason, done.sessions[0].state, done.sessions[0].final_message], ['completed', 'completed', 'All done.']);
+    assert.equal(done.sessions[0].log_path, join(b.stateDir, 'cx-3', 'final-turn-3.md'));
+    assert.equal(b.file('cx-3', 'final-turn-3.md'), 'All done.');
     const status = await b.call('GET', '/status?owner=main');
     assert.deepEqual([status.codex.state, status.sessions.map((r) => r.session_id), status.approvals], ['ready', ['cx-2'], []]);
-    assert.equal((await b.call('GET', '/status?all=true')).sessions.length, 2);
+    assert.equal((await b.call('GET', '/status?all=true')).sessions.length, 3);
     const snapshot = await b.call('GET', '/snapshot');
-    assert.deepEqual([snapshot.sessions.length, snapshot.agents, snapshot.seq], [2, agents, (await b.call('GET', '/events?after=0')).next]);
+    assert.deepEqual([snapshot.sessions.length, snapshot.agents, snapshot.seq], [3, agents, (await b.call('GET', '/events?after=0')).next]);
     assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true });
     assert.ok(await gone(b.pid), 'the bridge exited');
     assert.ok(await gone(appServer), 'the app-server exited');
     assert.equal(existsSync(b.socket) || existsSync(join(b.stateDir, 'pid')), false);
-    assert.match(b.log(), /"type":"turn.completed","session_id":"cx-2".*"status":"interrupted"/);
+    assert.match(b.file('cx-2', 'events.jsonl'), /"type":"turn.completed","session_id":"cx-2".*"status":"interrupted"/);
+});
+test('with no /events poll, the orphan timer interrupts running turns and the bridge exits', async (t) => {
+    const b = launch(t, { CODEX_SWARM_ORPHAN_MS: '600' });
+    assert.equal((await b.call('POST', '/sessions', { owner: 'main', task: 'Keep going', cwd: '/work/repo' })).session.state, 'running');
+    assert.ok(await gone(b.pid), 'the bridge exited');
+    assert.match(b.file('bridge.log'), /shutting down: orphaned/);
+    assert.match(b.file('cx-1', 'events.jsonl'), /"type":"turn.completed".*"status":"interrupted"/);
+});
+test('with nothing running and no poll, the idle timer ends the bridge', async (t) => {
+    const b = launch(t, { CODEX_SWARM_IDLE_MS: '1000' });
+    assert.ok(await gone(b.pid), 'the bridge exited');
+    assert.match(b.file('bridge.log'), /shutting down: idle/);
+});
+test('the launcher exits 1 with the last log lines when the bridge cannot start', (t) => {
+    const dir = folder(t);
+    const args = [launcher, '--socket', join(dir, 'b.sock'), '--state-dir', join(dir, 'state')];
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /did not start \(code 1\)[^]*usage: main\.js --socket S --session ID --state-dir D/);
 });

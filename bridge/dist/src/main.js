@@ -1,7 +1,8 @@
 // The bridge: a detached helper, one per Claude session (plan 7.1). It serves
 // the plugin over a Unix socket and holds one codex app-server, started on the
-// first /health or /sessions request. It exits on /shutdown or SIGTERM.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// first /health or /sessions request. It exits on /shutdown, SIGTERM, or when
+// the plugin stops polling /events (plan 7.3).
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -11,10 +12,10 @@ import { createHttp, isLive } from './http.js';
 import { createLog, line } from './log.js';
 import { createClient, RpcError } from './rpc.js';
 import { createSessions } from './sessions.js';
-const ARGS = { socket: { type: 'string' }, session: { type: 'string' }, 'state-dir': { type: 'string' } };
+export const ARGS = { socket: { type: 'string' }, session: { type: 'string' }, 'state-dir': { type: 'string' } };
 // The version is the one in package.json. The search walks up from this file,
 // so it works from bridge/dist/src (compiled) and from bridge/src (run as .ts).
-function packageVersion() {
+export function packageVersion() {
     let dir = dirname(fileURLToPath(import.meta.url));
     for (;;) {
         const file = join(dir, 'package.json');
@@ -29,7 +30,7 @@ function packageVersion() {
         dir = parent;
     }
 }
-const accepts = (socket) => new Promise((resolve) => {
+export const accepts = (socket) => new Promise((resolve) => {
     const probe = connect(socket).once('error', () => resolve(false)).once('connect', () => {
         probe.destroy();
         resolve(true);
@@ -53,7 +54,7 @@ async function run() {
     const pidFile = join(stateDir, 'pid');
     writeFileSync(pidFile, `${process.pid}\n`);
     line(`bridge ${version} for Claude session ${session}, pid ${process.pid}`);
-    const log = createLog();
+    const log = createLog(stateDir);
     // CODEX_SWARM_CODEX, a JSON list, replaces the command; the tests point it at a fake.
     const argv = JSON.parse(process.env.CODEX_SWARM_CODEX ?? 'null') ?? ['codex', 'app-server', '--listen', 'stdio://'];
     let client;
@@ -71,7 +72,7 @@ async function run() {
     const sessions = createSessions({
         request: (method, params, ms) => client?.request(method, params, ms) ?? Promise.reject(new RpcError('exited', `app-server not running, ${method} not sent`)),
         respondError: (id, code, text) => client?.respondError(id, code, text),
-    }, { emit: log.append });
+    }, { emit: log.append, saveFinal: log.final });
     // Plan 13: Codex is unavailable when signed out or at a usage limit. A failed
     // limits read alone leaves it ready, with no usage figures.
     async function readAccount(c) {
@@ -120,11 +121,21 @@ async function run() {
         starting ??= spawnCodex().then(read, down('codex app-server did not start')).finally(() => { starting = undefined; });
         return starting;
     }
+    // Plan 7.3: no /events poll for 30 minutes with turns running means Claude Code
+    // is gone, so the turns are interrupted; 15 minutes with nothing running is idle.
+    const [idleMs, orphanMs] = [Number(process.env.CODEX_SWARM_IDLE_MS ?? 900_000), Number(process.env.CODEX_SWARM_ORPHAN_MS ?? 1_800_000)];
+    let polledAt = Date.now();
+    const timer = setInterval(() => {
+        const running = sessions.health().running > 0;
+        if (Date.now() - polledAt > (running ? orphanMs : idleMs))
+            shutdown(running, running ? 'orphaned, no /events poll' : 'idle');
+    }, Math.max(50, Math.min(idleMs, orphanMs) / 10));
     // Interrupts running turns (5 s at most), closes the app-server, removes the socket and pid file, exits 0.
     function shutdown(interrupt, why) {
         if (stopping)
             return;
         stopping = true;
+        clearInterval(timer);
         line(`shutting down: ${why}`);
         const stops = sessions.list().filter((r) => interrupt && isLive(r))
             .map((r) => sessions.stop(r.session_id).catch((error) => line(`could not interrupt ${r.session_id}: ${message(error)}`)));
@@ -138,13 +149,16 @@ async function run() {
         });
     }
     const server = createHttp({
-        version, log, sessions, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion,
+        version, log, sessions, ensure, shutdown, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
     });
     await new Promise((resolve, reject) => server.once('error', reject).listen(socket, () => resolve(undefined)));
     for (const signal of ['SIGTERM', 'SIGINT'])
         process.on(signal, () => shutdown(true, signal));
 }
-run().catch((error) => {
-    process.stderr.write(`bridge: ${error instanceof Error ? error.stack : String(error)}\n`);
-    process.exit(1);
-});
+// Runs only as the entry point, so launch.ts can import the helpers above.
+if (realpathSync(process.argv[1] ?? '/') === fileURLToPath(import.meta.url)) {
+    run().catch((error) => {
+        process.stderr.write(`bridge: ${error instanceof Error ? error.stack : String(error)}\n`);
+        process.exit(1);
+    });
+}

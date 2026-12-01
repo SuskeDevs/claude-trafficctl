@@ -1,23 +1,40 @@
 // The bridge's event log (plan 7.2). Each event gets a sequence number and a
-// time, and the last 2,000 stay in memory for /events and /wait.
+// time. The last 2,000 stay in memory for /events and /wait, and each event of
+// a session is appended to <state dir>/cx-N/events.jsonl.
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 export type BridgeEvent = { seq: number; at: string; type: string; session_id?: string; [field: string]: unknown }
 export type Log = ReturnType<typeof createLog>
 
-// The bridge's own lines go to stderr.
+// The bridge's own lines go to stderr, which the launcher points at bridge.log.
 export const line = (text: string): void => void process.stderr.write(`${new Date().toISOString()} ${text}\n`)
 
-export function createLog(keep = 2000) {
+export function createLog(stateDir: string, keep = 2000) {
   const events: BridgeEvent[] = []
   let wake = Promise.withResolvers<void>()
+
+  // Best effort: a full disk must not stop the bridge.
+  function write(sessionId: string, name: string, text: string, append = true): string {
+    const file = join(stateDir, sessionId, name)
+    try {
+      mkdirSync(join(stateDir, sessionId), { recursive: true, mode: 0o700 })
+      if (append) appendFileSync(file, text)
+      else writeFileSync(file, text)
+    } catch (error) {
+      line(`could not write ${file}: ${String(error)}`)
+    }
+    return file
+  }
 
   return {
     append(fields: { type: string; session_id?: string; [field: string]: unknown }): void {
       const event: BridgeEvent = { seq: (events.at(-1)?.seq ?? 0) + 1, at: new Date().toISOString(), ...fields }
       events.push(event)
       events.splice(0, events.length - keep)
-      line(JSON.stringify(event))
+      if (event.session_id === undefined) line(JSON.stringify(event))
+      else write(event.session_id, 'events.jsonl', `${JSON.stringify(event)}\n`)
       wake.resolve()
       wake = Promise.withResolvers()
     },
@@ -29,5 +46,7 @@ export function createLog(keep = 2000) {
       await Promise.race([wake.promise, sleep(ms, undefined, { signal: AbortSignal.any([signal, done.signal]) }).catch(() => {})])
       done.abort()
     },
+    // A turn's full final message. The report's log_path names the file.
+    final: (sessionId: string, turnId: string, text: string): string => write(sessionId, `final-${turnId.replace(/[^\w.-]/g, '_')}.md`, text, false),
   }
 }

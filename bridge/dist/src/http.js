@@ -125,8 +125,10 @@ export function createHttp(bridge) {
             if (!Number.isInteger(after))
                 throw fail('bad_input', 'after must be a sequence number');
             const deadline = Date.now() + timeout(query, 25);
+            bridge.polled();
             while (log.after(after).length === 0 && Date.now() < deadline && !signal.aborted)
                 await log.next(deadline - Date.now(), signal);
+            bridge.polled();
             const events = log.after(after);
             return { events, next: events.at(-1)?.seq ?? log.seq() };
         },
