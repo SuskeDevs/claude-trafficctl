@@ -2,6 +2,10 @@
 
 A Claude Code plugin named `codex-swarm`. It will give every Claude agent six tools to run Codex sessions the way it runs subagents (start, send, wait, answer, status, stop) and draw every Claude agent and Codex thread as one live graph. A small Node helper, the bridge, holds the connection to `codex app-server`. Right now the plugin is an empty scaffold: it loads and does nothing. The plan is in `plans/build-plan-claude.md`.
 
+## Requirements
+
+Claude Code with plugin support, the Codex CLI installed and signed in (`codex login`), Node 22 or newer, and git. Linux or macOS: the bridge uses a Unix socket and POSIX process groups, so native Windows is not supported (WSL works). Nothing in the plugin is tied to one organisation, person or machine: paths come from the session, `$XDG_RUNTIME_DIR` or the temp folder, and models, efforts and tiers come from your own Codex and Claude settings or `/swarm default`.
+
 ## Develop
 
 Run Claude Code with the plugin loaded from this folder:
