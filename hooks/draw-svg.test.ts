@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
-import { escapeXml, iconPaths, SVG_LAYOUT, SVG_MAX, SVG_WIDEST, svgAlt, svgSource } from './draw-svg'
+import { escapeXml, iconPaths, iconSvg, SVG_LAYOUT, SVG_MAX, SVG_WIDEST, svgAlt, svgColumns, svgLayout, svgSize, svgSource } from './draw-svg'
 import type { Flow, Icons } from './draw-svg'
 import { layout, roomyLayout } from './layout'
 
@@ -76,7 +76,7 @@ test('both colour schemes are carried, and reduced motion stops the animation', 
 test('open approvals are marked with an amber outline, a badge with the count and an amber edge', () => {
   const src = draw(MOCKUP)
   expect(groups(src)).toContain('node k-codex s-needs-approval appr')
-  expect(src).toContain('<g class="badge" transform="translate(146 2)"><circle r="9"/><text y="4">2</text></g>')
+  expect(src).toContain('<g class="badge" transform="translate(138 2)"><circle r="10"/><text y="4">2</text></g>')
   expect(count(src, 'class="badge"')).toBe(1)
   expect(count(src, 'class="edge k-codex live appr"')).toBe(1)
   expect(svgAlt(MOCKUP)).toBe('Swarm graph of 9 nodes, 5 running, 2 approvals waiting')
@@ -89,14 +89,14 @@ test('kinds and states: Codex subagents dashed, working dots and edges move, fin
     'node k-codex s-working sub', 'node k-codex s-failed sub end', 'node k-claude s-waiting', 'node k-codex s-working', 'node k-codex s-done sub end',
   ])
   expect([count(src, 'class="ring"'), count(src, 'class="edge k-claude live"'), count(src, 'class="edge k-codex live"')]).toEqual([1, 1, 2])
-  expect(src).toContain('<text class="meta" x="12" y="37">failed · worker</text>')
+  expect(src).toContain('<text class="meta" x="12" y="50">failed · worker</text>')
 })
 
-test('boxes widen from 19 to 28 cells while the tree fits; the label is cut after a word and the model is in words', () => {
+test('boxes widen from 18 to 28 cells while the tree fits; the label is cut after a word and the model is in words', () => {
   const width = (columns: number) => roomyLayout(MOCKUP, columns, SVG_LAYOUT, SVG_WIDEST).boxes[0]!.w
-  expect([width(200), width(90), width(40)]).toEqual([28, 21, 19])
+  expect([width(200), width(90), width(40)]).toEqual([28, 21, 18])
   const named = [node('main', undefined, 'main', 'working', { label: 'Plan two Codex workstreams', model: 'claude-fable-5-2' })]
-  expect(draw(named)).toContain('>Plan two…</text><text class="meta" x="12" y="37">Fable 5.2 high</text>')
+  expect(draw(named)).toContain('>Plan two…</text><text class="meta" x="12" y="50">Fable 5.2 high</text>')
 })
 
 test('a hand-off dot travels its edge, backwards when it goes up; one with no edge between its ends is left out', () => {
@@ -113,7 +113,7 @@ test('the indented mode draws elbows into each child; boxes never touch', () => 
   expect(count(src, '<path class="edge')).toBe(8)
   for (const [, d] of src.matchAll(/<path class="edge[^"]*" d="([^"]*)"/g)) expect(d).toMatch(/^M[\d.]+ [\d.]+V[\d.]+Q[\d. ]+H[\d.]+$/)
   const ys = [...src.matchAll(/transform="translate\([\d.]+ ([\d.]+)\)"><title>/g)].map((m) => Number(m[1]))
-  expect(ys).toEqual(MOCKUP.map((_, i) => i * 54 + 2))
+  expect(ys).toEqual(MOCKUP.map((_, i) => i * 66 + 2))
 })
 
 const big = (total: number): GraphNode[] => Array.from({ length: total }, (_, i) => node(i === 0 ? 'main' : `n${i}`, i === 0 ? undefined : i < 8 ? 'main' : `n${(i % 7) + 1}`,
@@ -141,10 +141,36 @@ test('an icon file is cut to its paths with drawing attributes only, and each no
   const src = draw(MOCKUP, 200, undefined, [], icons)
   expect(xmlProblem(src)).toBeUndefined()
   expect([count(src, '<svg class="ic ic-main"'), count(src, '<svg class="ic ic-claude"'), count(src, '<svg class="ic ic-codex"')]).toEqual([1, 3, 5])
-  expect(src).toContain('<svg class="ic ic-codex" x="9" y="10" width="13" height="13" viewBox="0 0 24 24"><path d="M2 2h20v20z"/></svg><text class="lbl" x="26" y="21">cx1</text>')
+  expect(src).toContain('<svg class="ic ic-codex" x="10" y="11" width="17" height="17" viewBox="0 0 24 24"><path d="M2 2h20v20z"/></svg><text class="lbl" x="34" y="25">cx1</text>')
   expect(src).toContain('.ic{fill:currentColor;color:var(--fg)}.ic-main{color:var(--claude)}')
   expect(src).not.toMatch(/href|url\(/)
-  expect(draw(MOCKUP)).toContain('<text class="lbl" x="12" y="21">cx1</text>')
+  expect(draw(MOCKUP)).toContain('<text class="lbl" x="12" y="25">cx1</text>')
+  // A list row's icon: 16 pixels, the same paths, nothing that changes between redraws.
+  expect(iconSvg(icons.codex, 'codex')).toBe(iconSvg('<path d="M2 2h20v20z"/>', 'codex'))
+  expect(iconSvg(icons.codex, 'codex')).toMatch(/^<svg [^>]*viewBox="0 0 24 24" width="16" height="16"><style>.*<\/style><g class="ic ic-codex"><path d="M2 2h20v20z"\/><\/g><\/svg>$/)
+  expect(iconSvg('', 'main')).toBe('')
+})
+
+test('the source holds only what is drawn: the same graph and hand-offs give the same string, tokens, activity and times change nothing', () => {
+  const flows: Flow[] = [{ from: 'main', to: 'auth', tone: 'claude' }]
+  const src = draw(MOCKUP, 200, 'cx1', flows)
+  expect(draw(MOCKUP.map((n) => ({ ...n })), 200, 'cx1', [...flows])).toBe(src)
+  const busy = MOCKUP.map((n) => ({ ...n, tokens: 12_345, contextWindow: 200_000, activity: 'running npm test', startedAt: 5, endedAt: 9, cwd: '/x' }))
+  expect(draw(busy, 200, 'cx1', flows)).toBe(src)
+  expect([draw(MOCKUP, 200, 'cx1') === src, draw(MOCKUP.map((n) => ({ ...n, status: 'done' as const })), 200, 'cx1', flows) === src]).toEqual([false, false])
+})
+
+test('15 px bold labels over a 12.5 px line; the size is in CSS pixels, at the drawing size, scaled down only past the pane', () => {
+  const src = draw(MOCKUP)
+  expect(src).toContain('.lbl{font-size:15px;font-weight:700;fill:var(--fg)}.meta,.more{font:12.5px ')
+  expect(src).toMatch(/^<svg [^>]*viewBox="-12 -12 648 420" width="648" height="420">/)
+  expect([svgSize(src, 200), svgSize(src, 48)]).toEqual([{ width: 648, height: 420 }, { width: 360, height: 233 }])
+  // About 48 code-font cells across a 380 pixel side panel: two leaves keep the tree at full size, four go indented.
+  const two = MOCKUP.slice(0, 3) // main, and planner and auth under it
+  const tree = svgLayout(two, 48)
+  expect([svgColumns(48), tree.mode, tree.boxes[1]?.w, svgSize(svgSource(tree, two), 48).width]).toEqual([42, 'tree', 20, 360])
+  const nine = svgLayout(MOCKUP, 48) // three levels of indent leave 30 columns, so the widest boxes
+  expect([nine.mode, nine.boxes[0]?.w, nine.columns, svgSize(svgSource(nine, MOCKUP), 48).width]).toEqual(['indented', 28, 40, 344])
 })
 
 // iconPaths makes the shipped files 254 (Claude Code), 1,546 (Claude) and 1,517 (OpenAI) characters long.

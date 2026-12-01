@@ -4,16 +4,24 @@
 // and edges that move while a node works; a dot along an edge for a recent
 // hand-off; a <title> per node; the product icon before each label. Theme keys
 // cannot reach an Svg, so it carries Claude Code's default light and dark
-// shades. Pure: no `$` and no state.
+// shades. Pure: no `$` and no state. The source holds only what changes when
+// something drawn changes (no tokens, activity or clock), so a redraw for
+// anything else hands the surface the same string and the frame is left alone.
 
 import type { GraphNode, NodeKind, NodeStatus } from '../types'
 import { fitWords, modelName, runOf } from './draw-text'
-import type { Box, Edge, Layout, LayoutOptions } from './layout'
+import { layout, roomyLayout } from './layout'
+import type { Box, Edge, Layout, LayoutNode, LayoutOptions } from './layout'
 
 /** Pixels per layout cell. */
-export const SVG_CELL = { w: 8, h: 18 } as const
-/** Layout sizes for the drawing: 152 by 54 pixel boxes, as in the mockup. */
-export const SVG_LAYOUT: Readonly<LayoutOptions> = { boxWidth: 19, boxHeight: 3, gapX: 2, gapY: 2 }
+export const SVG_CELL = { w: 8, h: 22 } as const
+/**
+ * Layout sizes for the drawing: 144 by 66 pixel boxes, so two leaves fit a 380
+ * pixel side panel at full size. A tree too wide for the pane is drawn indented,
+ * one node a row, which the pane scrolls; it is scaled down only when even that
+ * is wider than the pane (a deep tree, see svgSize).
+ */
+export const SVG_LAYOUT: Readonly<LayoutOptions> = { boxWidth: 18, boxHeight: 3, gapX: 2, gapY: 2 }
 /** The widest boxes, 224 pixels, taken when the tree still fits the pane. */
 export const SVG_WIDEST = 28
 /** The most an Svg's source may hold (SvgProps). */
@@ -25,6 +33,8 @@ export type Flow = { from: string; to: string; tone: 'claude' | 'codex' | 'amber
 export type Icons = { main: string; claude: string; codex: string }
 
 const PAD = 12 // room around the boxes for the selection ring and the badge
+/** A remote pane's cell is its code font's advance: about this many CSS pixels (an estimate, kept low so the drawing fits). */
+const PX_PER_COLUMN = 7.5
 const INSET = 2 // pixels each box gives up on every side, so neighbours never touch
 const FINISHED: ReadonlySet<NodeStatus> = new Set(['done', 'failed', 'stopped'])
 const MOVING: ReadonlySet<NodeStatus> = new Set(['working', 'needs-approval', 'needs-answer'])
@@ -43,11 +53,11 @@ const STYLE = `.swarm{${LIGHT};font-family:system-ui,-apple-system,'Segoe UI',sa
   '.k-claude .box{fill:var(--claude-soft);stroke:var(--claude)}.k-codex .box{fill:var(--codex-soft);stroke:var(--codex)}' +
   '.sub .box{stroke-dasharray:5 3}.appr .box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:2.6;stroke-dasharray:none}' +
   '.end{opacity:.5}.ring{fill:none;stroke:var(--fg);stroke-width:1.6}.ic{fill:currentColor;color:var(--fg)}.ic-main{color:var(--claude)}' +
-  '.lbl{font-size:13px;font-weight:600;fill:var(--fg)}.meta,.more{font:11px ui-monospace,Menlo,Consolas,monospace;fill:var(--muted)}' +
+  '.lbl{font-size:15px;font-weight:700;fill:var(--fg)}.meta,.more{font:12.5px ui-monospace,Menlo,Consolas,monospace;fill:var(--muted)}' +
   '.dot{fill:var(--muted)}.k-main .dot,.k-claude .dot{fill:var(--claude)}.k-codex .dot{fill:var(--codex)}' +
   '.s-queued .dot,.s-waiting .dot,.s-idle .dot,.s-failed .dot,.s-stopped .dot{fill:var(--muted)}.s-done .dot{fill:var(--ok)}.appr .dot{fill:var(--amber)}' +
   '.s-working .dot,.appr .dot{animation:pulse 1.5s ease-in-out infinite;transform-box:fill-box;transform-origin:center}' +
-  '.badge circle{fill:var(--amber)}.badge text{font-size:11px;font-weight:700;fill:var(--surface);text-anchor:middle}' +
+  '.badge circle{fill:var(--amber)}.badge text{font-size:12px;font-weight:700;fill:var(--surface);text-anchor:middle}' +
   '.edge{fill:none;stroke:var(--line);stroke-width:1.6}.edge.live{stroke-dasharray:5 6;animation:dash .9s linear infinite}' +
   '.edge.live.k-claude{stroke:var(--claude)}.edge.live.k-codex{stroke:var(--codex)}.edge.live.appr{stroke:var(--amber)}' +
   '.flow{fill:var(--claude);animation:fade 4.2s linear forwards}.fl-codex{fill:var(--codex)}.fl-amber{fill:var(--amber)}.fl-ok{fill:var(--ok)}' +
@@ -84,9 +94,9 @@ export function iconPaths(file: string): string {
 }
 
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, Math.max(1, most - 1))}…`)
-const kindClass = (kind: NodeKind): keyof Icons => (kind === 'main' ? 'main' : kind === 'claude' || kind === 'workflow' ? 'claude' : 'codex')
+/** Which icon a node of this kind carries. */
+export const kindClass = (kind: NodeKind): keyof Icons => (kind === 'main' ? 'main' : kind === 'claude' || kind === 'workflow' ? 'claude' : 'codex')
 const amber = (n: GraphNode): boolean => n.approvals > 0 || n.status === 'needs-approval'
-const tokens = (n: number): string => (n >= 1000 ? `${Math.round(n / 1000)}k tokens` : `${n} tokens`)
 
 /** The second line: what runs it, and a failure or a stop said in words. */
 function metaOf(n: GraphNode): string {
@@ -95,14 +105,17 @@ function metaOf(n: GraphNode): string {
   return [ended, ...bits].filter((b): b is string => b !== undefined && b !== '').join(' · ') || KIND[n.kind]
 }
 
-/** The hover summary, kept short whatever the agent wrote. */
+/**
+ * The hover summary, kept short whatever the agent wrote. Tokens and activity
+ * change every few hundred milliseconds while a node works, so they stay in the
+ * pane's detail: here they would hand the surface a new source on every poll.
+ */
 function titleOf(n: GraphNode, lean: boolean): string {
   const head = `${cut(n.label, 80)}, ${KIND[n.kind]}${n.role === undefined ? '' : ` (${cut(n.role, 40)})`}: ${statusWord(n.status)}`
   if (lean) return head
   const run = [n.model, n.effort].filter((b) => b !== undefined && b !== '').join(', ')
   const open = n.approvals > 0 ? `${n.approvals} approval${n.approvals === 1 ? '' : 's'} open` : undefined
-  const more = [run, n.tokens === undefined ? undefined : tokens(n.tokens), n.activity === undefined ? undefined : cut(n.activity, 160), open]
-  return [head, ...more.filter((b): b is string => b !== undefined && b !== '')].map((b) => cut(b, 200)).join('; ')
+  return [head, ...[run, open].filter((b): b is string => b !== undefined && b !== '')].map((b) => cut(b, 200)).join('; ')
 }
 
 type Rect = { x: number; y: number; w: number; h: number }
@@ -127,18 +140,18 @@ function pathOf(mode: Layout['mode'], e: Edge, p: Rect, c: Rect): string {
 function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: Icons | undefined): string {
   const kind = kindClass(n.kind)
   const icon = icons?.[kind] ?? ''
-  const at = icon === '' ? 12 : 26 // the label moves right of the icon
-  const y = lean ? r.h / 2 + 5 : 21
+  const at = icon === '' ? 12 : 34 // the label moves right of the icon
+  const y = lean ? r.h / 2 + 5 : 25
   const classes = ['node', `k-${kind}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
-  // 8.5 px a character for the bold label keeps a wide label clear of the status dot.
-  const label = fitWords(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 8.5)))
-  const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 13}">${escapeXml(fitWords(metaOf(n), Math.max(4, Math.floor((r.w - 20) / 6.7))))}</text>`
+  // 9 px a character for the 15 px bold label keeps a wide label clear of the status dot; 7.6 for the 12.5 px monospace line.
+  const label = fitWords(n.label, Math.max(4, Math.floor((r.w - 28 - at) / 9)))
+  const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 12}">${escapeXml(fitWords(metaOf(n), Math.max(4, Math.floor((r.w - 22) / 7.6))))}</text>`
   const badge = n.approvals > 0
-    ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="9"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
+    ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="10"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
   return `<g class="${classes.filter((c) => c !== '').join(' ')}" transform="translate(${r.x} ${r.y})"><title>${escapeXml(titleOf(n, lean))}</title>` +
     (selected ? `<rect class="ring" x="-4" y="-4" width="${r.w + 8}" height="${r.h + 8}" rx="12"/>` : '') +
-    `<rect class="box" width="${r.w}" height="${r.h}" rx="9"/><circle class="dot" cx="${r.w - 14}" cy="15" r="4.5"/>` +
-    (icon === '' ? '' : `<svg class="ic ic-${kind}" x="9" y="${y - 11}" width="13" height="13" viewBox="0 0 24 24">${icon}</svg>`) +
+    `<rect class="box" width="${r.w}" height="${r.h}" rx="10"/><circle class="dot" cx="${r.w - 16}" cy="19" r="5.5"/>` +
+    (icon === '' ? '' : `<svg class="ic ic-${kind}" x="10" y="${y - 14}" width="17" height="17" viewBox="0 0 24 24">${icon}</svg>`) +
     `<text class="lbl" x="${at}" y="${y}">${escapeXml(label)}</text>${meta}${badge}</g>`
 }
 
@@ -179,8 +192,8 @@ function draw(l: Layout, nodes: readonly GraphNode[], selectedId: string | undef
     right = Math.max(right, r.x + r.w + INSET)
     bottom = Math.max(bottom, r.y + r.h + INSET)
   }
-  const more = left === 0 ? '' : `<text class="more" x="0" y="${bottom + 14}">${left} more not drawn; the list below has every node</text>`
-  if (left > 0) bottom += 20
+  const more = left === 0 ? '' : `<text class="more" x="0" y="${bottom + 16}">${left} more not drawn; the list below has every node</text>`
+  if (left > 0) bottom += 22
   const moving = lean ? '' : flows.map((f) => flowOf(f, l.mode, l.edges, rects)).join('')
   const w = right + 2 * PAD
   const h = bottom + 2 * PAD
@@ -201,6 +214,38 @@ export function svgSource(layout: Layout, nodes: readonly GraphNode[], selectedI
   const lean = draw(layout, nodes, selectedId, [], true, Infinity, icons)
   if (lean.length <= SVG_MAX) return lean
   return draw(layout, nodes, selectedId, [], true, SVG_MAX - STYLE.length - 600, icons)
+}
+
+/** The layout cells the drawing may take across a remote pane `bodyColumns` wide. */
+export const svgColumns = (bodyColumns: number): number => Math.max(1, Math.floor((bodyColumns * PX_PER_COLUMN - 2 * PAD) / SVG_CELL.w))
+
+/** The tree with the widest boxes that fit the pane; else the indented layout, its boxes as wide as the pane allows. */
+export function svgLayout(nodes: readonly LayoutNode[], bodyColumns: number): Layout {
+  const columns = svgColumns(bodyColumns)
+  const fitted = roomyLayout(nodes, columns, SVG_LAYOUT, SVG_WIDEST)
+  for (let w = SVG_WIDEST; fitted.mode === 'indented' && w > (SVG_LAYOUT.boxWidth ?? 0); w--) {
+    const wide = layout(nodes, columns, { ...SVG_LAYOUT, boxWidth: w })
+    if (wide.columns <= columns) return wide
+  }
+  return fitted
+}
+
+/**
+ * The Svg element's size in CSS pixels: the drawing's own, so the surface never
+ * scales it, or scaled down to the pane when the drawing is wider (a deep tree).
+ */
+export function svgSize(source: string, bodyColumns: number): { width: number; height: number } {
+  const [, w = '1', h = '1'] = /^<svg [^>]*width="(\d+)" height="(\d+)"/.exec(source) ?? []
+  const scale = Math.min(1, Math.floor(bodyColumns * PX_PER_COLUMN) / Number(w))
+  return { width: Math.round(Number(w) * scale), height: Math.round(Number(h) * scale) }
+}
+
+const ROW_STYLE = '.swarm{color:#141413}@media (prefers-color-scheme: dark){.swarm{color:#FAF9F5}}.ic{fill:currentColor}.ic-main{color:#D77757}'
+
+/** A node list row's icon as a 16 pixel Svg of its own, from iconPaths; empty when there are no paths. Built once per kind. */
+export function iconSvg(paths: string, kind: keyof Icons): string {
+  return paths === '' ? '' : `<svg xmlns="http://www.w3.org/2000/svg" class="swarm" viewBox="0 0 24 24" width="16" height="16">` +
+    `<style>${ROW_STYLE}</style><g class="ic ic-${kind}">${paths}</g></svg>`
 }
 
 /** The Svg's `alt`: what the drawing shows, in one line. */

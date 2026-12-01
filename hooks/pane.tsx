@@ -4,18 +4,20 @@
 // Raster of box-drawing characters on the terminal from 44 columns, a text tree
 // below that and in the inline seat, and an Svg with the product icons on the
 // desktop, VS Code and mobile, where a minimized pane shows the widget glance.
-// A Button or Text row cannot hold an Svg, so the list keeps the ✻ and ✾ glyphs.
+// There a list row is a Box of the kind's 16 pixel icon and the Button, since a
+// Button holds only strings and Text; the terminal keeps the ✻ and ✾ glyphs.
+// The header wraps rather than cuts: counts first, then Codex usage and defaults.
 // Read-only: nothing here sends text to an agent or answers an approval.
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, On, ThemeKey } from 'claude-code'
+import type { ElementConstructor, EngineInterface, On, SvgProps, ThemeKey } from 'claude-code'
 import type { Graph, GraphNode } from '../types'
 import type { Approval } from './approvals'
 import { describe } from './approvals'
 import { callIfUp } from './bridge-client'
 import { getDefaults } from './defaults'
 import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
-import { iconPaths, SVG_LAYOUT, SVG_WIDEST, svgAlt, svgSource } from './draw-svg'
+import { iconPaths, iconSvg, kindClass, svgAlt, svgLayout, svgSize, svgSource } from './draw-svg'
 import type { Icons } from './draw-svg'
 import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf, textTree, treeRows } from './draw-text'
 import { recentFlows } from './flows'
@@ -35,7 +37,9 @@ const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as cons
 let fullscreen: boolean | undefined
 /** The terminal's width, as it says while drawing the band. */
 let terminalColumns: number | undefined
-let icons: Promise<Icons | undefined> | undefined
+/** The icons' paths for the drawing, and each kind's list-row Svg, built once so a row's source never changes. */
+type NodeIcons = { paths: Icons; rows: Icons }
+let icons: Promise<NodeIcons | undefined> | undefined
 
 type Report = { thread_id: string; final_message: string | null; log_path: string | null }
 
@@ -65,9 +69,10 @@ async function defaultsLine($: EngineInterface): Promise<string> {
 }
 
 const two = (n: number): string => String(n).padStart(2, '0')
+/** In whole minutes, so the detail changes once a minute, not on every redraw. */
 const elapsed = (ms: number): string => {
-  const s = Math.max(0, Math.round(ms / 1000))
-  return s >= 3600 ? `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m` : `${Math.floor(s / 60)}m ${two(s % 60)}s`
+  const m = Math.max(0, Math.floor(ms / 60_000))
+  return m === 0 ? 'under 1m' : m >= 60 ? `${Math.floor(m / 60)}h ${two(m % 60)}m` : `${m}m`
 }
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
 
@@ -107,9 +112,11 @@ async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[str
 }
 
 /** The node icons, read once from the plugin's assets and cut to their paths; none when a file cannot be read. */
-function readIcons($: EngineInterface): Promise<Icons | undefined> {
+function readIcons($: EngineInterface): Promise<NodeIcons | undefined> {
   const one = async (file: string): Promise<string> => iconPaths(await $.fs.read(`${$.plugin.root}/assets/icons/${file}`))
-  icons ??= Promise.all([one('claudecode.svg'), one('claude-color.svg'), one('openai.svg')]).then(([main, claude, codex]) => ({ main, claude, codex }), (err: unknown) => {
+  icons ??= Promise.all([one('claudecode.svg'), one('claude-color.svg'), one('openai.svg')]).then(([main, claude, codex]) => ({
+    paths: { main, claude, codex }, rows: { main: iconSvg(main, 'main'), claude: iconSvg(claude, 'claude'), codex: iconSvg(codex, 'codex') },
+  }), (err: unknown) => {
     $.ui.log(`reading the node icons failed: ${String(err)}`, { to: 'debug' })
     return undefined
   })
@@ -167,14 +174,16 @@ export function addPaneHooks(on: On): void {
     const g = await readGraph($)
     const picked = await read($, selected)
     const node = g.nodes.find((n) => n.id === picked) ?? g.nodes[0]
-    const use = usage(g)
-    const header = (
-      <Text wrap="truncate-end">
-        <Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g)}</Text>{use === '' ? '' : <Text color="suggestion">{`  ${use}`}</Text>}
-      </Text>
-    )
+    const [use, defaults] = [usage(g), await defaultsLine($)]
+    const header = [
+      <Text wrap="wrap"><Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g)}</Text></Text>,
+      ...(use === '' && defaults === '' ? [] : [
+        <Text wrap="wrap"><Text color="suggestion">{use}</Text>{use === '' || defaults === '' ? '' : '  '}<Text dimColor>{defaults}</Text></Text>,
+      ]),
+    ]
     const tree = textTree(g.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
     let drawing = tree
+    let rowIcons: { Svg: ElementConstructor<SvgProps>; sources: Icons } | undefined
     if (e.surface === 'terminal') {
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
       if (e.props.bodyColumns >= RASTER_FROM) {
@@ -182,23 +191,35 @@ export function addPaneHooks(on: On): void {
         const r = rasterCells(roomyLayout(g.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), g.nodes, node?.id)
         drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
       }
-    } else if (e.props.placement === 'widget') return widgetGlance(g, $.ui.resolve(e))
-    else {
-      const { Svg } = $.ui.resolve(e)
+    } else {
+      const elements = $.ui.resolve(e)
+      const { Svg } = elements
+      const got = await readIcons($)
+      if (got !== undefined) rowIcons = { Svg, sources: got.rows }
+      if (e.props.placement === 'widget') return widgetGlance(g, elements, got?.rows)
+      // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
+      // tokens, activity or Elapsed hands the surface an Svg equal to the last (SvgProps takes no key).
       const flows = recentFlows(g.nodes, await $.clock.now())
-      const source = svgSource(roomyLayout(g.nodes, e.props.bodyColumns, SVG_LAYOUT, SVG_WIDEST), g.nodes, node?.id, flows, await readIcons($))
-      drawing = [<Svg source={source} alt={svgAlt(g.nodes)} isInteractive />]
+      const source = svgSource(svgLayout(g.nodes, e.props.bodyColumns), g.nodes, node?.id, flows, got?.paths)
+      drawing = [<Svg source={source} alt={svgAlt(g.nodes)} {...svgSize(source, e.props.bodyColumns)} isInteractive />]
     }
 
-    const defaults = await defaultsLine($)
     const list = treeRows(g.nodes).map(({ node: n, depth }, i) => {
       const run = runOf(n.model, n.effort)
-      return (
+      const icon = rowIcons?.sources[kindClass(n.kind)] ?? ''
+      const mark = icon === '' ? ['  '.repeat(depth), <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>, ' '] : []
+      const button = (
         <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
-          {'  '.repeat(depth)}<Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>
-          {' '}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
+          {mark}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
           {' '}<Text dimColor>{STATUS_LABEL[n.status]}</Text>{run === '' ? '' : <Text dimColor>{` · ${run}`}</Text>}
         </Button>
+      )
+      if (rowIcons === undefined || icon === '') return button
+      const { Svg } = rowIcons
+      return (
+        <Box flexDirection="row" alignItems="center" gap={1} paddingLeft={2 * depth}>
+          <Svg source={icon} alt={KIND_LABEL[n.kind]} width={16} height={16} />{button}
+        </Box>
       )
     })
     const detail = node === undefined ? [] : [
@@ -217,7 +238,6 @@ export function addPaneHooks(on: On): void {
     return (
       <Box flexDirection="column">
         {header}
-        {defaults !== '' && <Text dimColor wrap="truncate-end">{defaults}</Text>}
         <Box flexDirection="column" marginTop={1}>{drawing}</Box>
         <Box flexDirection="column" marginTop={1}>{list}</Box>
         <Box flexDirection="column" marginTop={1}>{detail}</Box>

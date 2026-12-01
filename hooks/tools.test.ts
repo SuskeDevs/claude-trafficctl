@@ -105,7 +105,7 @@ test('the six tools are listed at session start, in the prompt, and the debug la
   // With CODEX_SWARM_DEBUG_LAUNCH=1 set, a session start still launches nothing.
   expect(w.runs).toEqual(['codex --version'])
   expect(w.fetches).toEqual(['GET /health'])
-  expect(await $.tool.offer({ tool: tool('start'), for: 'list', provider: PROVIDER })).toEqual({ isOffered: true })
+  expect(await $.tool.offer({ tool: tool('start'), for: 'list', provider: PROVIDER } as never)).toEqual({ isOffered: true })
 })
 
 test('no tools are listed when codex --version fails', async ($, on) => {
@@ -175,12 +175,12 @@ test('an unavailable Codex gives unavailable with retry_after and hides the tool
   w.fail['POST /sessions'] = UNAVAILABLE
   expect(await use($, 'start', { task: 'x' })).toEqual(UNAVAILABLE)
   for (const name of NAMES) {
-    expect(await $.tool.offer({ tool: tool(name), for: 'list', provider: PROVIDER })).toEqual({ isOffered: false })
-    expect(await $.tool.offer({ tool: tool(name), for: 'list', provider: PROVIDER, agentId: 'a1' })).toEqual({ isOffered: false })
+    expect(await $.tool.offer({ tool: tool(name), for: 'list', provider: PROVIDER } as never)).toEqual({ isOffered: false })
+    expect(await $.tool.offer({ tool: tool(name), for: 'list', provider: PROVIDER, agentId: 'a1' } as never)).toEqual({ isOffered: false })
     // A loop that was shown the tool earlier still calls it, and reads `unavailable`.
-    expect(await $.tool.offer({ tool: tool(name), for: 'call', provider: PROVIDER })).toEqual({ isOffered: true })
+    expect(await $.tool.offer({ tool: tool(name), for: 'call', provider: PROVIDER } as never)).toEqual({ isOffered: true })
   }
-  expect(await $.tool.offer({ tool: 'Bash', for: 'list', provider: { plugin: 'engine', tier: 'core' } })).toEqual({ isOffered: true })
+  expect(await $.tool.offer({ tool: 'Bash', for: 'list', provider: { plugin: 'engine', tier: 'core' } } as never)).toEqual({ isOffered: true })
 })
 
 test('status reads the caller\'s sessions, or all, or one by id', async ($, on) => {
