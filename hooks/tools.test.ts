@@ -11,7 +11,7 @@ const REPO = '/home/u/repo'
 const MANAGER = `${REPO}/.claude/worktrees/manager`
 const ALPHA = `${REPO}/.claude/worktrees/codex-alpha`
 const UNAVAILABLE = { ok: false, error: 'unavailable', message: 'usage limit reached', retry_after: '2030-01-01T00:00:00Z' }
-const NAMES = ['start', 'send', 'status', 'stop'] as const
+const NAMES = ['start', 'send', 'wait', 'answer', 'status', 'stop'] as const
 const PROVIDER = { plugin: 'codex-swarm', tier: 'user' } as const
 const tool = (name: string) => `mcp__codex-swarm__${name}` as const
 const row = (n: number, owner: string, state = 'running', sandbox = 'workspace-write') => ({ session_id: `cx-${n}`, owner, cwd: REPO, sandbox, state })
@@ -91,7 +91,7 @@ async function use($: Engine, name: string, input: object = {}, agentId?: string
 
 const posts = (w: { fetches: string[] }, path: string) => w.fetches.filter((f) => f.startsWith(`POST ${path} `)).map((f) => JSON.parse(f.slice(f.indexOf('{'))))
 
-test('the four tools are listed at session start, in the prompt, and the debug launch is gone', async ($, on) => {
+test('the six tools are listed at session start, in the prompt, and the debug launch is gone', async ($, on) => {
   const { w } = await boot($, on)
 
   expect(w.registered.map((t) => [t.name, t.isDeferred])).toEqual(NAMES.map((name) => [name, false]))
@@ -100,7 +100,7 @@ test('the four tools are listed at session start, in the prompt, and the debug l
     expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
   }
   expect(w.registered[0]!.description).toContain('codex-swarm:codex-brief')
-  expect(w.registered.map((t) => t.inputSchema.required)).toEqual([['task'], ['session_id', 'message'], undefined, undefined])
+  expect(w.registered.map((t) => t.inputSchema.required)).toEqual([['task'], ['session_id', 'message'], undefined, ['approval_id', 'decision', 'reason'], undefined, undefined])
   // With CODEX_SWARM_DEBUG_LAUNCH=1 set, a session start still launches nothing.
   expect(w.runs).toEqual(['codex --version'])
   expect(w.fetches).toEqual(['GET /health'])

@@ -2,10 +2,11 @@
 // mcp__codex-swarm__<name>. The caller is the agent whose loop made the call
 // (`main` for the main conversation); the bridge checks it owns the session.
 // Every result is JSON text with `ok`, and a failure is { ok: false, error,
-// message } with the codes of plan 8. Slice 9 adds wait and answer to TOOLS
-// and SCHEMAS; slice 9a fills in model and effort.
+// message } with the codes of plan 8. Slice 9a fills in model and effort.
 
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
+import type { Approval } from './approvals'
+import { decideByPerson } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { ensureWorktree, validateStartPlace } from './worktree'
@@ -13,22 +14,27 @@ import { ensureWorktree, validateStartPlace } from './worktree'
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
 type Result = { ok: true; [field: string]: unknown } | Failure
 type Input = Record<string, unknown>
-type Prop = { type: 'string' | 'boolean'; minLength?: number; pattern?: string; enum?: string[]; default?: unknown; description?: string }
+type Strings = { type: 'array'; items: { type: 'string' } }
+type Prop = {
+  type: 'string' | 'boolean' | 'integer' | 'array' | 'object'; minLength?: number; pattern?: string; enum?: string[]; default?: unknown; description?: string
+  minimum?: number; maximum?: number; items?: { type: 'string' }; additionalProperties?: Strings
+}
 type Schema = { type: 'object'; required?: string[]; additionalProperties: false; properties: Record<string, Prop> }
-type Report = { session_id: string; state: string; cwd: string; sandbox: string }
+type Report = { session_id: string; owner?: string; state: string; cwd: string; sandbox: string }
 /** The settings start reads, from userConfig. */
 type Ctx = { maxRunningSessions: number; minFreeGb: number }
 
-const TOOLS = ['start', 'send', 'status', 'stop'] as const
+const TOOLS = ['start', 'send', 'wait', 'answer', 'status', 'stop'] as const
 type ToolName = (typeof TOOLS)[number]
 
 const EFFORT: Prop = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }
 const TEXT: Prop = { type: 'string', minLength: 1 }
 const NAME = '^[a-z0-9][a-z0-9-]{0,31}$'
+const STRINGS: Strings = { type: 'array', items: { type: 'string' } }
 const object = (properties: Record<string, Prop>, required?: string[]): Schema =>
   ({ type: 'object', ...(required ? { required } : {}), additionalProperties: false, properties })
 
-// The input schemas of plan 8.2, 8.3, 8.6 and 8.7.
+// The input schemas of plan 8.2 to 8.7.
 const SCHEMAS: Record<ToolName, Schema> = {
   start: object({
     task: { ...TEXT, description: 'The brief. Write it with the codex-swarm:codex-brief skill.' },
@@ -43,6 +49,16 @@ const SCHEMAS: Record<ToolName, Schema> = {
   send: object({
     session_id: TEXT, message: TEXT, mode: { type: 'string', enum: ['auto', 'steer', 'new_turn'], default: 'auto' }, model: { type: 'string' }, effort: EFFORT,
   }, ['session_id', 'message']),
+  wait: object({
+    session_ids: { ...STRINGS, description: 'Omit for all sessions you own.' },
+    until: { type: 'string', enum: ['any', 'all'], default: 'any' },
+    timeout_s: { type: 'integer', minimum: 5, maximum: 3300, default: 270 },
+  }),
+  answer: object({
+    approval_id: TEXT, decision: { type: 'string', enum: ['approve', 'approve_for_session', 'deny', 'escalate'] },
+    reason: { ...TEXT, description: 'One line. For approve: which part of the plan covers it. For escalate: what is unclear.' },
+    answers: { type: 'object', additionalProperties: STRINGS, description: 'For kind question: question id to chosen answers.' },
+  }, ['approval_id', 'decision', 'reason']),
   status: object({ session_id: TEXT, all: { type: 'boolean', default: false, description: 'Every Codex session in this Claude session, not only yours.' } }),
   stop: object({
     session_id: TEXT, all_mine: { type: 'boolean', description: 'Stop every Codex session you own. Give this or session_id.' },
@@ -55,6 +71,10 @@ const DESCRIPTIONS: Record<ToolName, string> = {
     'Codex works in your own folder unless you give cwd, or worktree for a git worktree of that name. You own the session: check it with status, message it with send, end it with stop.',
   send: 'Send a message to a Codex session you own. It steers the running turn, or starts a new turn when none runs. ' +
     'Write follow-ups as the codex-swarm:codex-brief skill says. model and effort apply only to a new turn.',
+  wait: 'Wait for your Codex sessions. Returns when one finishes (or all, with until all), at once when one needs your approval or answer, ' +
+    'or after timeout_s (default 270): then call it again. The result holds every watched session and your open approvals.',
+  answer: 'Answer a Codex approval or question. approve or approve_for_session what your plan covers, naming that part in reason; ' +
+    'deny what it rules out; escalate anything unclear, which asks the person. A question takes approve with answers.',
   status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals. Never waits. ' +
     'Give session_id for one session, or all for every Codex session in this Claude session.',
   stop: 'Stop a Codex session you own, or all of yours. interrupt ends the running turn and keeps the session for send; close also ends the session.',
@@ -66,6 +86,7 @@ const isLive = (r: Report): boolean => r.state === 'running' || r.state.startsWi
 const sessionsOf = (reply: Reply): Report[] => (Array.isArray(reply.sessions) ? (reply.sessions as Report[]) : [])
 const caller = (e: Input): string => (typeof e.agentId === 'string' ? e.agentId : 'main')
 const id = (value: unknown): string => encodeURIComponent(String(value))
+const strings = (value: unknown): boolean => Array.isArray(value) && value.every((s) => typeof s === 'string')
 
 /** A failed bridge reply as a tool result: its code, message and retry_after pass through. */
 function fromReply(reply: Reply): Failure {
@@ -79,12 +100,16 @@ function checked(schema: Schema, e: Input): Input | Failure {
     if (RESERVED.has(key) || value === undefined) continue
     const prop = schema.properties[key]
     if (prop === undefined) return failure('bad_input', `${key} is not a field of this tool`)
-    const fits = prop.type === 'boolean'
-      ? typeof value === 'boolean'
+    const fits = prop.type === 'boolean' ? typeof value === 'boolean'
+      : prop.type === 'integer' ? Number.isInteger(value) && (value as number) >= (prop.minimum ?? 0) && (value as number) <= (prop.maximum ?? Infinity)
+      : prop.type === 'array' ? strings(value)
+      : prop.type === 'object' ? typeof value === 'object' && value !== null && Object.values(value).every(strings)
       : typeof value === 'string' && value.length >= (prop.minLength ?? 0) &&
         (prop.pattern === undefined || new RegExp(prop.pattern).test(value)) && (prop.enum === undefined || prop.enum.includes(value))
     if (!fits) {
-      const want = prop.type === 'boolean' ? 'true or false' : prop.enum ? `one of ${prop.enum.join(', ')}`
+      const want = prop.type === 'boolean' ? 'true or false' : prop.type === 'integer' ? `a whole number from ${prop.minimum} to ${prop.maximum}`
+        : prop.type === 'array' ? 'a list of strings' : prop.type === 'object' ? 'an object of question id to a list of answers'
+        : prop.enum ? `one of ${prop.enum.join(', ')}`
         : prop.pattern ? '1 to 32 lowercase letters, digits or hyphens, not starting with a hyphen' : 'a non-empty string'
       return failure('bad_input', `${key} must be ${want}`)
     }
@@ -168,6 +193,63 @@ async function send($: EngineInterface, e: Input): Promise<Result> {
   return { ok: true, session_id, delivered: reply.delivered, turn_id: reply.turnId }
 }
 
+/**
+ * Plan 8.4: long-polls GET /wait in slices of at most 20 s, each raced against
+ * the call's abort. A turn that ends under until all is swallowed while a
+ * watched session still runs; an approval or question returns at once.
+ */
+async function wait($: EngineInterface, e: Input, signal: AbortSignal): Promise<Result> {
+  const input = checked(SCHEMAS.wait, e)
+  if (input.ok === false) return input as Failure
+  const owner = caller(e)
+  const ids = input.session_ids as string[] | undefined
+  const deadline = (await $.clock.now()) + ((input.timeout_s as number | undefined) ?? 270) * 1000
+  const query = `/wait?owner=${id(owner)}${ids?.length ? `&ids=${ids.map(id).join(',')}` : ''}`
+  const aborted = new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener('abort', () => resolve(undefined), { once: true })))
+  let completed = false
+  for (let left = deadline - (await $.clock.now()); left > 0; left = deadline - (await $.clock.now())) {
+    // The bridge may still hand this slice's result to nobody once the call is aborted.
+    const reply = await Promise.race([ask($, 'GET', `${query}&timeout=${Math.min(20, Math.ceil(left / 1000))}`), aborted])
+    if (reply === undefined) return { ok: true, reason: 'aborted', sessions: [], approvals: [] }
+    if (!reply.ok) return fromReply(reply)
+    if (reply.reason === 'timeout') continue
+    const sessions = sessionsOf(reply)
+    if (reply.reason === 'completed' && input.until === 'all' && sessions.some(isLive)) {
+      completed = true
+      continue
+    }
+    return { ok: true, reason: completed && reply.reason === 'nothing_running' ? 'completed' : reply.reason, sessions, approvals: reply.approvals ?? [] }
+  }
+  // Timed out: the result is a status read of the watched sessions.
+  const listed = await ask($, 'GET', '/status?all=true')
+  if (!listed.ok) return fromReply(listed)
+  const sessions = sessionsOf(listed).filter((r) => (ids?.length ? ids.includes(r.session_id) : r.owner === owner))
+  const approvals = ((listed.approvals ?? []) as Approval[]).filter((a) => a.owner === owner)
+  return { ok: true, reason: completed ? 'completed' : 'timeout', sessions, approvals }
+}
+
+/**
+ * Plan 8.5. approve, approve_for_session and deny go to the bridge as the
+ * owner's. escalate goes too: the bridge checks the caller and the approval,
+ * then refuses escalate itself (bad_input). Past that refusal the person is
+ * asked, and their choice is the answer.
+ */
+async function answerApproval($: EngineInterface, e: Input): Promise<Result> {
+  const input = checked(SCHEMAS.answer, e)
+  if (input.ok === false) return input as Failure
+  const { approval_id, decision, reason, answers } = input
+  let reply = await ask($, 'POST', `/approvals/${id(approval_id)}/answer`, { caller: caller(e), decision, reason, answers, by: 'owner' })
+  if (decision === 'escalate') {
+    if (reply.ok || reply.error !== 'bad_input') return fromReply(reply)
+    const listed = await ask($, 'GET', '/status?all=true')
+    const open = ((listed.approvals ?? []) as Approval[]).find((a) => a.approval_id === approval_id)
+    if (open === undefined) return listed.ok ? failure('gone', `${String(approval_id)} is no longer open`) : fromReply(listed)
+    reply = await decideByPerson($, open, `The agent that owns it asks you because: ${String(reason).replace(/[.\s]+$/, '')}.`)
+  }
+  if (!reply.ok) return fromReply(reply)
+  return { ok: true, approval_id, applied: reply.applied, by: reply.by, session_state: reply.session_state ?? null }
+}
+
 async function status($: EngineInterface, e: Input): Promise<Result> {
   const input = checked(SCHEMAS.status, e)
   if (input.ok === false) return input as Failure
@@ -224,7 +306,7 @@ export async function registerTools($: EngineInterface): Promise<boolean> {
   return true
 }
 
-/** The hooks that serve the tools: those that change things at tool.run (decision 15), status at tool.call. */
+/** The hooks that serve the tools: those that change things at tool.run (decision 15), wait and status at tool.call. */
 export function addToolHooks(on: On, options: PluginOptions): void {
   const number = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
   const ctx: Ctx = { maxRunningSessions: number(options.maxRunningSessions, 4), minFreeGb: number(options.minFreeGb, 5) }
@@ -233,11 +315,11 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   on('tool.run', { tool: 'mcp__codex-swarm__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
   on('tool.run', { tool: 'mcp__codex-swarm__send' }, async ($, e) => answer(await send($, e).catch(crashed)))
   on('tool.run', { tool: 'mcp__codex-swarm__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__codex-swarm__answer' }, async ($, e) => answer(await answerApproval($, e).catch(crashed)))
   on('tool.call', { tool: 'mcp__codex-swarm__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
+  on('tool.call', { tool: 'mcp__codex-swarm__wait' }, async ($, e, next) => answer(await wait($, e, next.signal).catch(crashed)))
   // A loop that starts while Codex is unavailable is not shown the tools. A
   // loop shown them earlier keeps them, and its calls get `unavailable`.
-  on('tool.offer', {
-    tool: ['mcp__codex-swarm__start', 'mcp__codex-swarm__send', 'mcp__codex-swarm__status', 'mcp__codex-swarm__stop'], for: 'list',
-  }, async ($, e, next) =>
+  on('tool.offer', { tool: TOOLS.map((name) => `mcp__codex-swarm__${name}` as const), for: 'list' }, async ($, e, next) =>
     ((await availabilityNow($)).state === 'unavailable' ? { isOffered: false } : next(e)))
 }
