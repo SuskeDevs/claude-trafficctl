@@ -12,7 +12,7 @@ import { decideByPerson, setApprovalSeconds, watchApprovals } from './approvals'
 import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { codexSettings, getDefaults } from './defaults'
-import { graphEvents } from './graph'
+import { graphEvents, graphSnapshot } from './graph'
 import { ensureWorktree, validateStartPlace } from './worktree'
 
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
@@ -143,6 +143,20 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
 }
 
 /**
+ * The bridge's /snapshot, read when the events loop starts (after a reload too):
+ * approvals already open get their timers by age, the graph is rebuilt, and the
+ * agent tree is posted without waiting for a tool call.
+ */
+export function onBridgeSnapshot($: EngineInterface): (snapshot: Reply) => Promise<void> {
+  return async (snapshot) => {
+    const open = (Array.isArray(snapshot.approvals) ? snapshot.approvals : []) as object[]
+    watchApprovals($, open.map((approval) => ({ seq: 0, at: '', ...approval, type: 'approval.opened' })))
+    await graphSnapshot($, snapshot)
+    await noteBridgeUp($)
+  }
+}
+
+/**
  * One bridge request. Once the bridge has answered, its /events loop is kept
  * going: the loop runs on $.clock.after timers, the first scheduled here, so
  * it carries on after the tool's hook returns; startEventLoop does nothing
@@ -151,7 +165,7 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
 async function ask($: EngineInterface, method: string, path: string, body?: unknown): Promise<Reply> {
   const reply = await call($, method, path, body)
   if (reply.ok || reply.error !== 'bridge_failed') {
-    await startEventLoop($, onBridgeEvents($))
+    await startEventLoop($, onBridgeEvents($), onBridgeSnapshot($))
     await noteBridgeUp($)
   }
   return reply

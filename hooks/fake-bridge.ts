@@ -10,7 +10,8 @@ type Route = (body: Record<string, unknown>, query: URLSearchParams) => object |
 export const tool = (name: string) => `mcp__codex-swarm__${name}` as const
 export const CORE = { plugin: 'engine', tier: 'core' } as const
 
-export async function bootBridge($: Engine, on: On) {
+/** `snapshot` adds to what GET /snapshot answers, read as the session starts, as after a reload. */
+export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
   const clock = mock.clock(on)
   let seq = 0
   let agents = 0
@@ -45,7 +46,7 @@ export async function bootBridge($: Engine, on: On) {
     const url = new URL(e.url)
     const route = `${e.init?.method ?? 'GET'} ${url.pathname}`
     b.fetches.push(`${route}${url.search}${e.init?.body ? ` ${String(e.init.body)}` : ''}`)
-    if (route === 'GET /health' || route === 'GET /snapshot') return ok({ version: '0.1.0', pid: 7, codex: { state: 'ready' }, seq: 0 })
+    if (route === 'GET /health' || route === 'GET /snapshot') return ok({ version: '0.1.0', pid: 7, codex: { state: 'ready' }, seq: 0, ...snapshot })
     if (route === 'GET /events') {
       if (b.queued.length === 0) await new Promise<void>((resolve) => b.held.push(resolve))
       const events = b.queued.splice(0)

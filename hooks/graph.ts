@@ -1,9 +1,9 @@
 // The swarm graph of plan 10: the main session, its Claude and workflow agents,
 // and the Codex sessions and their subagents, as one Shaped $.state value. The
 // reducers are pure. The wiring feeds them from the agent and turn hooks, a poll
-// of $.agent.list() every 2 s while a Claude agent runs, and the bridge's events,
-// and writes the graph at most twice a second. Finished nodes stay until the
-// session ends.
+// of $.agent.list() every 2 s while a Claude agent runs, and the bridge's events
+// and snapshots, and writes the graph at most twice a second. Finished nodes stay
+// until the session ends.
 
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentReportInput, AgentSpawnInput, EngineInterface, On, TurnCompleteInput } from 'claude-code'
@@ -11,6 +11,11 @@ import type { Graph, GraphNode, NodeStatus } from '../types'
 
 /** A bridge event as /events gives it (plan 7.2). */
 export type GraphEvent = { seq?: number; at?: string; type: string; [field: string]: unknown }
+type Sub = { thread_id: string; nickname: string | null; role: string | null; state: string; model: string | null; effort: string | null }
+type Report = {
+  session_id: string; thread_id: string; name: string | null; owner: string; state: string; model: string | null; effort: string | null
+  cwd: string; last_activity: string | null; tokens?: { total: number; context_window: number }; subagents?: Sub[]
+}
 
 const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
 export const EMPTY_GRAPH: Graph = { nodes: [MAIN], codex: 'unused', seq: 0, approvals: [] }
@@ -23,8 +28,14 @@ const CLAUDE: Record<string, NodeStatus> = {
   pending: 'queued', running: 'working', waiting: 'waiting', idle: 'idle', completed: 'done', failed: 'failed', killed: 'stopped',
 }
 const TURN: Record<string, NodeStatus> = { completed: 'done', inProgress: 'done', failed: 'failed', interrupted: 'stopped' }
+// A session report's state, and a Codex subagent's, as the snapshot gives them.
+const SESSION: Record<string, NodeStatus> = {
+  running: 'working', needs_approval: 'needs-approval', needs_answer: 'needs-answer', completed: 'done', failed: 'failed', interrupted: 'stopped', closed: 'stopped',
+}
 
 export const isFinished = (status: NodeStatus): boolean => status === 'done' || status === 'failed' || status === 'stopped'
+/** Running in some way: not finished, and not idle between turns. */
+export const isLive = (status: NodeStatus): boolean => !isFinished(status) && status !== 'idle'
 const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
 const agentNode = (id: string): string => `a:${id}`
 const codexNode = (threadId: unknown): string => `c:${String(threadId)}`
@@ -175,6 +186,40 @@ export function reduceBridgeEvents(g: Graph, events: readonly GraphEvent[], now:
   return settle(next)
 }
 
+/**
+ * The Codex part of the graph again from the bridge's GET /snapshot. A Codex
+ * node the bridge does not list ran on a bridge that is gone, so it stops.
+ */
+export function reduceSnapshot(g: Graph, snapshot: { seq?: unknown; codex?: unknown; sessions?: unknown; approvals?: unknown }, now: number): Graph {
+  let next = withCodex({ ...g, seq: count(snapshot.seq) ?? 0 }, snapshot.codex)
+  const listed = new Set<string>()
+  for (const r of (Array.isArray(snapshot.sessions) ? snapshot.sessions : []) as Report[]) {
+    const id = codexNode(r.thread_id)
+    const before = next.nodes.find((n) => n.id === id)
+    const ended = r.state === 'closed' && before !== undefined && isFinished(before.status)
+    listed.add(id)
+    next = put(next, id, {
+      kind: 'codex', owner: r.owner, label: r.name ?? r.session_id, sessionId: r.session_id, status: ended ? before.status : SESSION[r.state] ?? 'working',
+      model: r.model ?? undefined, effort: r.effort ?? undefined, cwd: r.cwd, activity: r.last_activity ?? undefined,
+      tokens: before?.tokens ?? r.tokens?.total, contextWindow: r.tokens?.context_window || undefined,
+    }, now)
+    for (const s of r.subagents ?? []) {
+      listed.add(codexNode(s.thread_id))
+      next = put(next, codexNode(s.thread_id), {
+        kind: 'codex-sub', parentId: id, label: s.nickname ?? s.thread_id, role: s.role ?? undefined, status: SESSION[s.state] ?? 'working',
+        model: s.model ?? undefined, effort: s.effort ?? undefined,
+      }, now)
+    }
+  }
+  for (const n of next.nodes) if (isCodex(n) && !listed.has(n.id) && !isFinished(n.status)) next = put(next, n.id, { status: 'stopped' }, now)
+  const open = (Array.isArray(snapshot.approvals) ? snapshot.approvals : []) as { approval_id: string; session_id: string; thread_id: string }[]
+  const approvals = open.flatMap(({ approval_id: approvalId, session_id: sessionId, thread_id: threadId }) => {
+    const nodeId = has(next, codexNode(threadId)) ? codexNode(threadId) : next.nodes.find((n) => n.sessionId === sessionId)?.id
+    return nodeId === undefined ? [] : [{ id: approvalId, nodeId }]
+  })
+  return settle({ ...next, approvals })
+}
+
 // The working copy: changes land here at once and reach $.state at most every WRITE_MS.
 let current: Graph | undefined
 let loading: Promise<void> | undefined
@@ -223,8 +268,17 @@ async function poll($: EngineInterface): Promise<void> {
   if (polling) $.clock.after(POLL_MS, () => void poll($))
 }
 
+/** The graph as last written, for the band and the pane. */
+export async function readGraph($: EngineInterface): Promise<Graph> {
+  return await read($, graph)
+}
+
 export async function graphEvents($: EngineInterface, events: readonly GraphEvent[]): Promise<void> {
   await change($, (g, now) => reduceBridgeEvents(g, events, now))
+}
+
+export async function graphSnapshot($: EngineInterface, snapshot: object): Promise<void> {
+  await change($, (g, now) => reduceSnapshot(g, snapshot, now))
 }
 
 /** At session.start, a reload's too: the poll goes on if a Claude agent was running. */

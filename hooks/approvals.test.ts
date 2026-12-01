@@ -53,11 +53,24 @@ test('no dialog for an approval answered first; a dismissed one stays open and i
   expect(posts(b, '/approvals/ap-2/answer')).toEqual([])
 })
 
-test('the agent tree is posted once the bridge has answered, and again on each spawn', async ($, on) => {
+test('after a reload snapshot, an approval already open 100 s is put to the person 20 s later', async ($, on) => {
+  const b = await bootBridge($, on, { approvals: [{ ...AP, age_s: 100 }] })
+  b.routes['GET /status'] = () => ({ sessions: [], approvals: [AP] })
+  b.routes['POST /approvals/ap-1/answer'] = () => ({ approval_id: 'ap-1', applied: 'decline', by: 'person' })
+
+  await b.clock.advance(19_000)
+  expect(b.asked).toEqual([])
+  b.person.push('Deny')
+  await b.clock.advance(1000)
+  expect(b.asked).toEqual([expect.stringContaining('Its agent has not answered in 120 s.')])
+  expect(posts(b, '/approvals/ap-1/answer')).toEqual([{ caller: 'main', decision: 'deny', reason: 'the person declined it', by: 'person' }])
+})
+
+test('once the snapshot shows the bridge up, the agent tree is posted on each spawn with no tool call first', async ($, on) => {
   const b = await bootBridge($, on)
 
   await spawn($)
-  expect(posts(b, '/agents')).toEqual([])
+  expect(posts(b, '/agents')).toEqual([{ agents: [{ id: 'a1', parentId: null }] }])
   await use($, 'status')
   await spawn($, 'a1')
   expect(posts(b, '/agents')).toEqual([

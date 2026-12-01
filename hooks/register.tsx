@@ -1,13 +1,14 @@
 import type { Register } from 'claude-code'
 import { addAgentHooks, forgetBridge } from './agents'
+import { addBandHook } from './band'
 import { newGeneration, resume, shutdown } from './bridge-client'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
 import { addGraphHooks, resetGraph, resumeGraph } from './graph'
-import { addToolHooks, onBridgeEvents, registerTools } from './tools'
+import { addToolHooks, onBridgeEvents, onBridgeSnapshot, registerTools } from './tools'
 
-// The plugin's one hooks module. Later slices wire the pane and the band from
-// here, and add /swarm and /swarm stop to the /swarm command.
+// The plugin's one hooks module. Later slices wire the pane from here, and add
+// /swarm and /swarm stop to the /swarm command.
 
 export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
@@ -24,7 +25,7 @@ export const register: Register = (on, options) => {
     // first tool call launches the bridge; this only takes up one already running.
     $.clock.after(0, async () => {
       try {
-        await resume($, onBridgeEvents($))
+        await resume($, onBridgeEvents($), onBridgeSnapshot($))
       } catch (err) {
         $.ui.log(`finding the bridge failed: ${String(err)}`, { to: 'debug' })
       }
@@ -43,4 +44,5 @@ export const register: Register = (on, options) => {
   addAgentHooks(on)
   addCommandHooks(on)
   addGraphHooks(on)
+  addBandHook(on)
 }

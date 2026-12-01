@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { Graph } from '../types'
 import { bootBridge, CORE } from './fake-bridge'
-import { EMPTY_GRAPH, reduceAgentList, reduceAgentReport, reduceAgentSpawn, reduceBridgeEvents, reduceTurnComplete } from './graph'
+import { EMPTY_GRAPH, reduceAgentList, reduceAgentReport, reduceAgentSpawn, reduceBridgeEvents, reduceSnapshot, reduceTurnComplete } from './graph'
 
 const T = 1_000
 const spawned = (agentId: string, parentAgentId?: string, extra: Partial<AgentSpawnInput> = {}) =>
@@ -95,6 +95,25 @@ test('a replay of live run d gives main, the Codex session and its subagent', ()
   expect([node(g, 'c:t-root')?.tokens, node(g, 'c:t-sub')?.tokens, node(g, 'c:t-sub')?.label, g.seq]).toEqual([53_726, 38_886, 'list_files', 17])
   expect(events(g, [])).toBe(g)
   expect(reduceBridgeEvents(g, [{ seq: 3, type: 'session.closed', session_id: 'cx-1' }], T)).toBe(g) // already folded in
+})
+
+test('a snapshot rebuilds the Codex part; a session the bridge no longer lists stops', () => {
+  const before = events(EMPTY_GRAPH, [started('t-gone', 'main', 'cx-9'), { type: 'turn.started', thread_id: 't-gone' }])
+  const session = {
+    session_id: 'cx-1', thread_id: 't-root', name: 'auth', owner: 'a7', state: 'needs_approval', model: 'gpt-x', effort: 'high', cwd: '/work/repo',
+    last_activity: 'running: npm test', tokens: { total: 900, context_window: 1000 },
+    subagents: [{ thread_id: 't-sub', nickname: 'checker', role: null, state: 'running', model: 'gpt-x', effort: 'low' }],
+  }
+  const approvals = [{ approval_id: 'ap-1', session_id: 'cx-1', thread_id: 't-sub' }]
+  let g = reduceSnapshot(before, { seq: 42, codex: { state: 'ready', usedPercent: 12 }, sessions: [session], approvals }, T)
+  expect(tree(g)).toEqual(['main< main idle', 'c:t-gone<main codex stopped', 'c:t-root<main codex needs-approval', 'c:t-sub<c:t-root codex-sub working'])
+  expect(g).toMatchObject({ seq: 42, codex: 'ready', usedPercent: 12, approvals: [{ id: 'ap-1', nodeId: 'c:t-sub' }] })
+  expect([node(g, 'c:t-sub')?.approvals, node(g, 'c:t-root')?.label, node(g, 'c:t-root')?.tokens]).toEqual([1, 'auth', 900])
+  // The owner's node comes with the agent list, and the session moves under it.
+  g = reduceAgentList(g, [info('a7', 'running')], T)
+  expect(node(g, 'c:t-root')?.parentId).toBe('a:a7')
+  g = events(g, [{ type: 'approval.closed', approval_id: 'ap-1' }])
+  expect([g.approvals, node(g, 'c:t-sub')?.approvals]).toEqual([[], 0])
 })
 
 const spawn = ($: Engine) => $.agent.spawn({

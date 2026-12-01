@@ -226,12 +226,12 @@ export async function startEventLoop($: EngineInterface, onEvents: OnEvents, onS
 }
 
 /** Plugin reload (plan 7.3): a bridge already answering for this session is taken up and followed again. */
-export async function resume($: EngineInterface, onEvents: OnEvents): Promise<void> {
+export async function resume($: EngineInterface, onEvents: OnEvents, onSnapshot?: (snapshot: Reply) => unknown): Promise<void> {
   const at = await place($)
   const alive = await health($, at.socketPath)
   if (alive?.ok !== true) return
   await adopt($, at, alive)
-  await startEventLoop($, onEvents)
+  await startEventLoop($, onEvents, onSnapshot)
 }
 
 /** Called at every session.start, a reload's too: an /events loop of an older generation stops. */
