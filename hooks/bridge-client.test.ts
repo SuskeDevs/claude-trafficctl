@@ -1,12 +1,12 @@
 import type { On, ProcessRunResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import type { MockClock } from 'claude-code/testing'
+import type { Engine, MockClock } from 'claude-code/testing'
 import { VERSION_TOAST } from './bridge-client'
 
 // The test hooks stand for the machine: a pretend bridge answers $.http.fetch
 // on its socket and a pretend launcher answers $.process.run. The plugin's own
-// session.start (with CODEX_SWARM_DEBUG_LAUNCH=1, until slice 7's tools) and
-// session.end hooks make every call, so the kit lets these hooks answer them.
+// session.start, session.end and status tool hooks make every call, so the kit
+// lets these hooks answer them.
 
 const SESSION = '0123456789abcdef-test'
 const SOCKET = '/run/user/1001/codex-swarm/0123456789ab.sock'
@@ -19,7 +19,7 @@ type Held = { path: string; answer: (reply: object) => void; fail: () => void }
 
 function machine(on: On, clock: MockClock) {
   const w = {
-    env: { HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1001', CODEX_SWARM_DEBUG_LAUNCH: '1' } as Record<string, string>,
+    env: { HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1001' } as Record<string, string>,
     alive: false, pid: 4242, version: '0.1.0', launchOk: true, launchDelayMs: 0, seq: 3, codex: { state: 'ready' } as object,
     runs: [] as { argv: string; timeoutMs?: number }[], fetches: [] as string[], held: [] as Held[],
     logs: [] as string[], debug: [] as string[], toasts: [] as string[], cursors: [] as number[], availability: [] as unknown[],
@@ -38,7 +38,9 @@ function machine(on: On, clock: MockClock) {
     if (e.key === 'availability') w.availability.push(value)
     return next(e)
   })
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__codex-swarm__${e.name}` } }))
   on('process.run', async (_, e) => {
+    if (e.argv[0] === 'codex') return { value: out('codex-cli 0.172.0\n') } // session.start's check
     w.runs.push({ argv: e.argv.join(' '), timeoutMs: e.init?.timeoutMs })
     if (w.launchDelayMs > 0) await clock.sleep(w.launchDelayMs)
     if (!w.launchOk) return { value: out('', 1, LAUNCH_FAILED) }
@@ -53,11 +55,17 @@ function machine(on: On, clock: MockClock) {
     const reply = (body: object) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, ...body }) } })
     if (url.pathname === '/health') return reply({ version: w.version, pid: w.pid, codex: w.codex, running: 0 })
     if (url.pathname === '/snapshot') return reply({ version: w.version, pid: w.pid, codex: w.codex, seq: w.seq, sessions: [] })
+    if (url.pathname === '/status') return reply({ codex: w.codex, sessions: [], approvals: [] })
     if (url.pathname === '/shutdown') return ((w.alive = false), reply({}))
     // /events is held until the test answers it, as a long-poll is.
     return new Promise((resolve, reject) => w.held.push({ path, answer: (body) => resolve(reply(body)), fail: () => reject(new Error('socket closed')) }))
   })
   return w
+}
+
+// A first tool call: status reaches the bridge, launching it when none answers, and follows its events.
+async function status($: Engine, w: { logs: string[] }): Promise<void> {
+  w.logs.push(String((await $.tool.call({ tool: 'mcp__codex-swarm__status' })).result))
 }
 
 test('the first call launches the bridge once and follows its events', async ($, on) => {
@@ -66,11 +74,13 @@ test('the first call launches the bridge once and follows its events', async ($,
 
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
 
   expect(w.runs.map((run) => run.timeoutMs)).toEqual([10000])
   expect(w.runs[0]!.argv).toMatch(new RegExp(`^node /\\S+/bridge/dist/src/launch\\.js --socket ${SOCKET} --session ${SESSION} --state-dir ${STATE_DIR}$`))
   expect(w.logs).toEqual([expect.stringContaining('"ok":true')])
-  expect(w.fetches).toEqual(['GET /health', 'GET /health', 'GET /health', 'GET /snapshot', 'GET /events?after=3&timeout=25'])
+  expect(w.fetches).toEqual(['GET /health', 'GET /health', 'GET /health', 'GET /status?owner=main', 'GET /snapshot', 'GET /events?after=3&timeout=25'])
   expect(w.availability).toEqual([{ state: 'ready', reason: null, retryAfter: null }])
 })
 
@@ -79,9 +89,12 @@ test('first calls made at once share one launch', async ($, on) => {
   const w = machine(on, clock)
   w.launchDelayMs = 500
 
-  await Promise.all([$.session.start(START), $.session.start(START)])
+  await $.session.start(START)
+  await clock.settle()
+  const calls = Promise.all([status($, w), status($, w)])
   await clock.settle()
   await clock.advance(500)
+  await calls
 
   expect(w.runs.length).toBe(1)
   expect(w.logs).toEqual([expect.stringContaining('"ok":true'), expect.stringContaining('"ok":true')])
@@ -92,6 +105,8 @@ test('a dead socket relaunches once, then reports bridge_failed with the launche
   const w = machine(on, clock)
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
 
   // The bridge dies: its socket stops answering and the launcher cannot start another.
   w.alive = false
@@ -100,9 +115,11 @@ test('a dead socket relaunches once, then reports bridge_failed with the launche
   await clock.settle()
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
 
   expect(w.runs.length).toBe(2)
-  expect(JSON.parse(w.logs[1]!.replace('debug launch: ', ''))).toEqual({ ok: false, error: 'bridge_failed', message: LAUNCH_FAILED })
+  expect(JSON.parse(w.logs[1]!)).toEqual({ ok: false, error: 'bridge_failed', message: LAUNCH_FAILED })
   // The /events loop backs off and never launches by itself.
   await clock.advance(60_000)
   expect(w.runs.length).toBe(2)
@@ -115,8 +132,9 @@ test('a bridge of another version shows the toast once and is kept', async ($, o
 
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
   // Two reloads read /health again and find the same bridge.
-  delete w.env.CODEX_SWARM_DEBUG_LAUNCH
   for (const _ of [1, 2]) {
     await $.session.start(START)
     await clock.settle()
@@ -133,6 +151,8 @@ test('session.end posts /shutdown and stops the loop', async ($, on) => {
   const w = machine(on, clock)
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
 
   await $.session.end(END)
   w.held.splice(0).forEach((poll) => poll.answer({ events: [], next: 9 }))
@@ -147,10 +167,11 @@ test('a reload reads /snapshot, follows on, and stops the old loop', async ($, o
   const w = machine(on, clock)
   await $.session.start(START)
   await clock.settle()
+  await status($, w)
+  await clock.settle()
   const [old] = w.held.splice(0)
 
   // The reloaded module: register and session.start run again, with no launch.
-  delete w.env.CODEX_SWARM_DEBUG_LAUNCH
   w.seq = 7
   await $.session.start(START)
   await clock.settle()
@@ -168,6 +189,8 @@ test('the loop passes events through with a rising after and tracks availability
   const clock = mock.clock(on)
   const w = machine(on, clock)
   await $.session.start(START)
+  await clock.settle()
+  await status($, w)
   await clock.settle()
 
   const unavailable = { type: 'codex.state', state: 'unavailable', reason: 'usage limit reached', resetsAt: '2030-01-01T00:00:00Z' }

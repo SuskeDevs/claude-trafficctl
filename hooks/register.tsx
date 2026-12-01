@@ -1,31 +1,21 @@
-import type { EngineInterface, Register } from 'claude-code'
-import type { OnEvents } from './bridge-client'
-import { call, newGeneration, resume, shutdown, startEventLoop } from './bridge-client'
+import type { Register } from 'claude-code'
+import { newGeneration, resume, shutdown } from './bridge-client'
+import { addToolHooks, onBridgeEvents, registerTools } from './tools'
 
-// The plugin's one hooks module. Later slices wire the tools, the pane, the
-// band and /swarm from here.
+// The plugin's one hooks module. Later slices wire the pane, the band and
+// /swarm from here.
 
-// Slice 10 reduces these into the graph; until then they go to the debug log.
-const onEvents = ($: EngineInterface): OnEvents => (events) =>
-  $.ui.log(`bridge events ${events.map((e) => `${e.seq} ${e.type}`).join(', ')}`, { to: 'debug' })
-
-// Debug only, removed by slice 7, whose tools start the bridge: with
-// CODEX_SWARM_DEBUG_LAUNCH=1 a session starts its bridge at once and follows it.
-async function debugLaunch($: EngineInterface): Promise<void> {
-  const health = await call($, 'GET', '/health')
-  $.ui.log(`debug launch: ${JSON.stringify(health)}`)
-  if (health.ok) await startEventLoop($, onEvents($))
-}
-
-export const register: Register = (on) => {
+export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     // A new generation stops the /events loop of the module this one replaces.
     await newGeneration($)
-    // Off the hook, so a slow /health does not hold the session's start.
+    // Awaited, so the tools are listed by turn one; none when Codex will not run.
+    await registerTools($)
+    // Off the hook, so a slow /health does not hold the session's start. The
+    // first tool call launches the bridge; this only takes up one already running.
     $.clock.after(0, async () => {
       try {
-        if ((await $.env.get('CODEX_SWARM_DEBUG_LAUNCH')) === '1') await debugLaunch($)
-        else await resume($, onEvents($))
+        await resume($, onBridgeEvents($))
       } catch (err) {
         $.ui.log(`finding the bridge failed: ${String(err)}`, { to: 'debug' })
       }
@@ -37,4 +27,6 @@ export const register: Register = (on) => {
     await shutdown($)
     return next(e)
   })
+
+  addToolHooks(on, options)
 }

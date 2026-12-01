@@ -82,6 +82,11 @@ export function availabilityOf(codex: unknown): Availability {
   return { ...UNKNOWN, reason: why } // "starting", or no codex field at all
 }
 
+/** Whether Codex can take work, as this session last heard from its bridge (plan 13). */
+export async function availabilityNow($: EngineInterface): Promise<Availability> {
+  return await read($, availability)
+}
+
 async function setAvailability($: EngineInterface, codex: unknown): Promise<void> {
   const next = availabilityOf(codex)
   const now = await read($, availability)
