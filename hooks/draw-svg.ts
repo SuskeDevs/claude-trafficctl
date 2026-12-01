@@ -127,7 +127,8 @@ function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: 
   const at = icon === '' ? 12 : 26 // the label moves right of the icon
   const y = lean ? r.h / 2 + 5 : 21
   const classes = ['node', `k-${kind}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
-  const label = cut(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 7.5)))
+  // 8.5 px a character for the bold label keeps a wide label clear of the status dot.
+  const label = cut(n.label, Math.max(4, Math.floor((r.w - 24 - at) / 8.5)))
   const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 13}">${escapeXml(cut(metaOf(n), Math.max(4, Math.floor((r.w - 20) / 6.7))))}</text>`
   const badge = n.approvals > 0
     ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="9"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
