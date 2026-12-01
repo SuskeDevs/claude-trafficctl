@@ -1,0 +1,82 @@
+import { expect, test } from 'claude-code/testing'
+import type { GraphNode } from '../types'
+import { COLOURS, DEFAULT, RASTER_BOX, rasterCells } from './draw-raster'
+import { textTree } from './draw-text'
+import { layout } from './layout'
+
+const node = (id: string, kind: GraphNode['kind'], status: GraphNode['status'], extra: Partial<GraphNode> = {}): GraphNode =>
+  ({ id, kind, status, label: id, startedAt: 0, approvals: 0, ...extra })
+const NODES = [
+  node('main', 'main', 'working'),
+  node('a:a1', 'claude', 'working', { parentId: 'main', label: 'auth manager', model: 'opus', effort: 'high' }),
+  node('c:t1', 'codex', 'needs-approval', { parentId: 'main', label: 'auth-refactor', model: 'gpt-x', effort: 'low', approvals: 1 }),
+  node('c:t2', 'codex-sub', 'done', { parentId: 'c:t1', label: 'mapper', role: 'explorer' }),
+]
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+/** The cells back as [codePoint, foreground, background] per cell, decoded independently of the encoder. */
+function decode(cells: string): [number, number, number][] {
+  const bytes: number[] = []
+  for (let i = 0; i < cells.length; i += 4) {
+    const v = [0, 1, 2, 3].reduce((n, k) => (n << 6) | Math.max(0, B64.indexOf(cells[i + k]!)), 0)
+    bytes.push((v >> 16) & 255, ...(cells[i + 2] === '=' ? [] : [(v >> 8) & 255]), ...(cells[i + 3] === '=' ? [] : [v & 255]))
+  }
+  const words: number[] = []
+  for (let i = 0; i < bytes.length; i += 4) words.push((bytes[i]! | (bytes[i + 1]! << 8) | (bytes[i + 2]! << 16) | (bytes[i + 3]! << 24)) >>> 0)
+  return Array.from({ length: words.length / 3 }, (_, i) => [words[3 * i]!, words[3 * i + 1]!, words[3 * i + 2]!])
+}
+function grid(nodes: GraphNode[], maxColumns: number, selected?: string) {
+  const l = layout(nodes, maxColumns, RASTER_BOX)
+  const r = rasterCells(l, nodes, selected)
+  const cells = decode(r.cells)
+  const at = (x: number, y: number) => cells[y * r.columns + x]!
+  return { l, r, cells, ch: (x: number, y: number) => String.fromCodePoint(at(x, y)[0]), fg: (x: number, y: number) => at(x, y)[1] }
+}
+// Wide (East Asian), combining, control and astral code points: none may reach a Raster.
+const WIDE: [number, number][] = [[0x1100, 0x115f], [0x2e80, 0xa4cf], [0xac00, 0xd7a3], [0xf900, 0xfaff], [0xfe30, 0xfe4f], [0xff00, 0xff60], [0xffe0, 0xffe6]]
+const oneCell = (cp: number) =>
+  cp >= 0x20 && !(cp >= 0x7f && cp < 0xa0) && cp <= 0xffff && !(cp >= 0x300 && cp <= 0x36f) && !WIDE.some(([lo, hi]) => cp >= lo && cp <= hi)
+
+test('tree mode: corners, the selected double border, and the junctions where edges meet boxes and each other', () => {
+  const { l, r, cells, ch, fg } = grid(NODES, 200, 'main')
+  expect([l.mode, r.columns, r.rows, cells.length]).toEqual(['tree', 42, 16, 42 * 16])
+  const box = (id: string) => l.boxes.find((b) => b.id === id)!
+  const [main, a1, t1, t2] = ['main', 'a:a1', 'c:t1', 'c:t2'].map(box) as [ReturnType<typeof box>, ReturnType<typeof box>, ReturnType<typeof box>, ReturnType<typeof box>]
+  // The selected main box is double-lined, the others rounded, the Codex subagent dashed.
+  expect([ch(main.x, 0), ch(main.x + 19, 0), ch(main.x, 3), ch(main.x + 19, 3), ch(main.x + 1, 0), ch(main.x, 1)]).toEqual(['╔', '╗', '╚', '╝', '═', '║'])
+  expect([ch(a1.x, a1.y), ch(a1.x + 19, a1.y + 3), ch(t2.x + 1, t2.y), ch(t2.x, t2.y + 1)]).toEqual(['╭', '╯', '┄', '┆'])
+  // main's edge leaves its double bottom border, runs down to the bar, and fans out to both children.
+  const [pc, c1, c2, bar] = [main.x + 10, a1.x + 10, t1.x + 10, a1.y - 1]
+  expect([ch(pc, 3), ch(pc, 4), ch(pc, bar), ch(c1, bar), ch(c2, bar), ch(c1 + 1, bar)]).toEqual(['╤', '│', '┴', '┌', '┐', '─'])
+  expect([ch(c1, a1.y), ch(c2, t1.y)]).toEqual(['┴', '┴'])
+  // A single child straight below: a joining glyph on each border and a plain bar between.
+  expect([ch(c2, t1.y + 3), ch(c2, t2.y - 2), ch(c2, t2.y - 1), ch(c2, t2.y)]).toEqual(['┬', '│', '│', '┴'])
+  // The kind glyph (✻ Claude, ✾ for GPT on Codex nodes), the status glyph, the label, and the second line.
+  expect([ch(a1.x + 2, a1.y + 1), ch(a1.x + 4, a1.y + 1), ch(t1.x + 2, t1.y + 1), ch(t1.x + 4, t1.y + 1), ch(main.x + 2, 1)]).toEqual(['✻', '●', '✾', '!', '✻'])
+  expect([[...'auth manager'].map((_, i) => ch(a1.x + 6 + i, a1.y + 1)).join(''), ch(a1.x + 2, a1.y + 2)]).toEqual(['auth manager', 'o'])
+  expect([...Array(13)].map((_, i) => ch(t1.x + 6 + i, t1.y + 1)).join('')).toBe('auth-refactor')
+  expect([fg(a1.x + 2, a1.y + 1), fg(t1.x + 2, t1.y + 1)]).toEqual([COLOURS.claude, COLOURS.codex])
+  // Colours: the label in the terminal's own colour, borders by kind or amber while asking, edges amber where an asking child shares them.
+  expect([fg(a1.x + 6, a1.y + 1), fg(a1.x, a1.y), fg(t1.x, t1.y), fg(main.x, 0), fg(c1, bar), fg(c2, bar), fg(pc, 4), fg(t2.x, t2.y)])
+    .toEqual([DEFAULT, COLOURS.claude, COLOURS.amber, DEFAULT, COLOURS.claude, COLOURS.amber, COLOURS.amber, COLOURS.dim])
+  expect(cells.every(([, , bg]) => bg === DEFAULT)).toBe(true)
+})
+
+test('indented mode: the trunk turns into each child with ├ or └ and meets its border with ┤', () => {
+  const { l, ch } = grid(NODES, 30)
+  expect(l.mode).toBe('indented')
+  expect([ch(2, 3), ch(2, 4), ch(2, 5), ch(3, 5), ch(4, 5)]).toEqual(['┬', '│', '├', '─', '┤'])
+  expect([ch(2, 9), ch(4, 9), ch(6, 11), ch(6, 13), ch(8, 13)]).toEqual(['└', '┤', '┬', '└', '┤'])
+})
+
+test('every code point is one cell wide and in the BMP, whatever the labels hold', () => {
+  const odd = [...NODES, node('a:x', 'claude', 'idle', { parentId: 'main', label: 'Ñandú 表 é 🚀\ttab\nline', model: '\u0007bell' })]
+  for (const columns of [200, 30]) {
+    const { cells } = grid(odd, columns, 'a:x')
+    expect(cells.filter(([cp]) => !oneCell(cp)).map(([cp]) => cp.toString(16))).toEqual([])
+  }
+  const { l, ch } = grid(odd, 200)
+  const b = l.boxes.find((x) => x.id === 'a:x')!
+  expect([...Array(13)].map((_, i) => ch(b.x + 6 + i, b.y + 1)).join('')).toBe('Ñandú ? e? ?…')
+  expect(textTree(NODES)).toEqual(['✻ ● main', '├─ ✻ ● auth manager  opus high', '└─ ✾ ! auth-refactor  gpt-x low', '   └─ ✾ ✓ mapper  explorer'])
+})
