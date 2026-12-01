@@ -2,12 +2,13 @@
 // under it, and their turns. Notifications are reduced into a SessionReport
 // (plan 8.1) and the events of plan 7.2. Server requests go to a hook (slice 5).
 import { isAbsolute } from 'node:path'
+import { RpcError } from './rpc.ts'
 import type { Client } from './rpc.ts'
 import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
 import type { ServerRequest } from './protocol/ServerRequest.d.ts'
 import type {
   FileUpdateChange, SandboxPolicy, Thread, ThreadItem, ThreadStartParams, ThreadStartResponse, TokenUsageBreakdown,
-  TurnError, TurnStartParams, TurnStartResponse, TurnStatus, UserInput,
+  TurnError, TurnStartParams, TurnStartResponse, TurnStatus, TurnSteerParams, UserInput,
 } from './protocol/v2/index.d.ts'
 
 export type SessionState = 'running' | 'needs_approval' | 'needs_answer' | 'completed' | 'failed' | 'interrupted' | 'closed'
@@ -24,6 +25,7 @@ export type SessionReport = {
   commands: { command: string; exit_code: number | null }[]; tokens: Tokens; duration_s: number; subagents: Subagent[]; last_activity: string | null
 }
 export type StartInput = { owner: string; task: string; cwd: string; name?: string; model?: string; effort?: string; sandbox?: Sandbox; network?: boolean; serviceTier?: string }
+export type SendInput = { message: string; mode?: 'auto' | 'steer' | 'new_turn'; model?: string; effort?: string }
 export type SessionEvent = { type: string; session_id: string; [field: string]: unknown }
 export type SessionError = Error & { code: 'bad_input' | 'not_found' }
 export type Sessions = ReturnType<typeof createSessions>
@@ -110,6 +112,13 @@ export function createSessions(
   // The allow-list (decision 20): roots opened by start and the threads spawned from them.
   const byThread = new Map<string, Session>()
   const emit = (s: Session, type: string, fields: object = {}): void => options.emit({ type, session_id: s.r.session_id, ...fields })
+  const isServerError = (error: unknown) => error instanceof RpcError && error.kind === 'server'
+
+  function get(id: string): Session {
+    const s = sessions.get(id)
+    if (s === undefined) throw fail('not_found', `no Codex session ${id}`)
+    return s
+  }
 
   function snapshot(s: Session): SessionReport {
     const message = s.finalAnswer ?? s.lastMessage
@@ -275,13 +284,69 @@ export function createSessions(
     return snapshot(s)
   }
 
+  // auto and steer steer a running turn; a server error on the steer means the
+  // turn ended meanwhile, so a new turn starts instead.
+  async function send(id: string, input: SendInput): Promise<{ delivered: 'steered' | 'new_turn'; turn_id: string | null }> {
+    const s = get(id)
+    const running = !s.ended
+    if (s.r.state === 'closed') throw fail('bad_input', `${id} is closed`)
+    if (running && input.mode === 'new_turn') throw fail('bad_input', `${id} has a running turn; steer it or stop it first`)
+    if (!running && input.mode === 'steer') throw fail('bad_input', `${id} has no running turn to steer`)
+    if (running && (input.model ?? input.effort) !== undefined) throw fail('bad_input', 'model and effort apply only to a new turn')
+    if (running && s.r.turn_id !== null) {
+      const params: TurnSteerParams = { threadId: s.r.thread_id, input: textInput(input.message), expectedTurnId: s.r.turn_id }
+      const steered = await client.request('turn/steer', params).then(() => true, (error: unknown) => {
+        if (!isServerError(error)) throw error
+        return false
+      })
+      if (steered) {
+        clearTimeout(s.timer) // the turn goes on past its earlier final answer
+        s.finalAnswer = null
+        return { delivered: 'steered', turn_id: s.r.turn_id }
+      }
+    }
+    await startTurn(s, input.message, input.model, input.effort)
+    return { delivered: 'new_turn', turn_id: s.r.turn_id }
+  }
+
+  // interrupt ends the running turn and keeps the thread for send. close also
+  // unsubscribes and takes the session's threads off the allow-list.
+  async function stop(id: string, mode: 'interrupt' | 'close' = 'interrupt'): Promise<SessionState> {
+    const s = get(id)
+    // A server error means nothing was left to stop. A close goes ahead whatever fails.
+    const settle = (error: unknown): void => {
+      if (mode !== 'close' && !isServerError(error)) throw error
+    }
+    if (!s.ended && s.r.state !== 'closed') {
+      await client.request('turn/interrupt', { threadId: s.r.thread_id, turnId: s.r.turn_id }).then(() => end(s, 'interrupted', null), settle)
+    }
+    if (mode === 'close' && s.r.state !== 'closed') {
+      await client.request('thread/unsubscribe', { threadId: s.r.thread_id }).catch(settle)
+      s.r.state = 'closed'
+      for (const [threadId, owner] of byThread) if (owner === s) byThread.delete(threadId)
+      emit(s, 'session.closed')
+    }
+    return s.r.state
+  }
+
   return {
     start,
+    send,
+    stop,
     report: (id: string): SessionReport | undefined => {
       const s = sessions.get(id)
       return s && snapshot(s)
     },
     list: (owner?: string): SessionReport[] => [...sessions.values()].filter((s) => owner === undefined || s.r.owner === owner).map(snapshot),
+    // Decision 10: when an owner's run ends, its open sessions move to its parent.
+    transfer(from: string, to: string): string[] {
+      const moved = [...sessions.values()].filter((s) => s.r.owner === from && s.r.state !== 'closed')
+      for (const s of moved) {
+        s.r.owner = to
+        emit(s, 'session.owner', { from, to })
+      }
+      return moved.map((s) => s.r.session_id)
+    },
     health: () => ({ sessions: sessions.size, running: [...sessions.values()].filter((s) => !s.ended && s.r.state !== 'closed').length }),
 
     // Wired to createClient's onNotification and onServerRequest.

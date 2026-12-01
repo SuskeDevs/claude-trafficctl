@@ -11,6 +11,7 @@ let asks = 0
 let buffer = ''
 // Threads and turns, for the session tests. Ids count up from 1 in each fake process.
 const before = new Map<string, Message[]>() // method to notifications sent just before its next reply
+const running = new Map<string, unknown>() // thread id to its running turn id
 let threads = 0
 let turns = 0
 
@@ -52,6 +53,9 @@ function handle(message: Message): void {
     case 'fake/echo':
       return answer(id, { value: params.value }, Number(params.delayMs ?? 0), params.split === true)
     case 'fake/notify':
+      if (params.method === 'turn/completed') {
+        running.delete(String((params.params as { threadId?: unknown }).threadId))
+      }
       notify(params.method, params.params)
       return answer(id, {})
     case 'fake/serverRequest': {
@@ -67,16 +71,34 @@ function handle(message: Message): void {
     case 'fake/before':
       before.set(String(params.method), params.notifications as Message[])
       return answer(id, {})
+    case 'fake/endTurn':
+      // The turn ends here without a turn/completed, as when one is still on its way.
+      running.delete(String(params.threadId))
+      return answer(id, {})
     case 'thread/start':
       threads += 1
       return answer(id, { thread: { id: `thr-${threads}`, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' })
     case 'turn/start': {
       turns += 1
       const turn = { id: `turn-${turns}`, status: 'inProgress', items: [], error: null }
+      running.set(String(params.threadId), turn.id)
       for (const note of before.get(method) ?? []) notify(note.method, note.params)
       before.delete(method)
       return answer(id, { turn })
     }
+    case 'turn/steer':
+      if (running.get(String(params.threadId)) === params.expectedTurnId) {
+        return answer(id, { turnId: params.expectedTurnId })
+      }
+      return write({ id, error: { code: -32600, message: 'no active turn to steer' } })
+    case 'turn/interrupt': {
+      running.delete(String(params.threadId))
+      const turn = { id: params.turnId, status: 'interrupted', items: [], error: null }
+      setTimeout(() => notify('turn/completed', { threadId: params.threadId, turn }), 40)
+      return answer(id, {})
+    }
+    case 'thread/unsubscribe':
+      return answer(id, { status: 'unsubscribed' })
     default:
       write({ error: { code: -32600, message: `Invalid request: unknown variant \`${method}\`` }, id })
   }

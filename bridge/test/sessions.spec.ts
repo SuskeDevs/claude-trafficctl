@@ -58,8 +58,9 @@ test('start opens a thread with the CLAUDE.md fallback and working rules, then a
   assert.deepEqual((await sent('turn/start'))[1]?.sandboxPolicy, { type: 'readOnly', networkAccess: true })
   await assert.rejects(sessions.start({ ...task, sandbox: 'danger-full-access' as 'read-only' }), code('bad_input'))
   assert.deepEqual(sessions.health(), { sessions: 2, running: 2 })
-  assert.deepEqual(sessions.list('a-1').map((report) => report.session_id), ['cx-2'])
-  assert.deepEqual(events.map((event) => event.type), ['session.started', 'turn.started', 'session.started', 'turn.started'])
+  assert.deepEqual(sessions.transfer('a-1', 'main'), ['cx-2'])
+  assert.deepEqual(sessions.list('main').map((report) => report.session_id), ['cx-1', 'cx-2'])
+  assert.deepEqual(events.map((event) => event.type), ['session.started', 'turn.started', 'session.started', 'turn.started', 'session.owner'])
 })
 
 test('a plain turn reduces into a completed report', async (t) => {
@@ -131,6 +132,57 @@ test('a failed turn carries its codexErrorInfo as the error kind', async (t) => 
   assert.deepEqual([sessions.report('cx-1')?.state, sessions.report('cx-1')?.error], ['failed', kind])
   const last = { type: 'turn.completed', session_id: 'cx-1', thread_id: 'thr-1', turn_id: 'turn-1', status: 'failed', inferred: false, error: kind }
   assert.deepEqual(events.at(-1), last)
+})
+
+test('send steers a running turn and refuses what only a new turn takes', async (t) => {
+  const { sessions, sent } = setup(t)
+  await sessions.start(task)
+  assert.deepEqual(await sessions.send('cx-1', { message: 'Add a test.' }), { delivered: 'steered', turn_id: 'turn-1' })
+  const steer = { threadId: 'thr-1', input: [{ type: 'text', text: 'Add a test.', text_elements: [] }], expectedTurnId: 'turn-1' }
+  assert.deepEqual(await sent('turn/steer'), [steer])
+  await assert.rejects(sessions.send('cx-1', { message: 'Go on.', mode: 'new_turn' }), code('bad_input'))
+  await assert.rejects(sessions.send('cx-1', { message: 'Go on.', effort: 'high' }), code('bad_input'))
+  await assert.rejects(sessions.send('cx-9', { message: 'Go on.' }), code('not_found'))
+  assert.equal((await sent('turn/start')).length, 1)
+})
+
+test('a steer that finds the turn ended falls back to a new turn', async (t) => {
+  const { client, sessions, sent, note } = setup(t)
+  await sessions.start(task)
+  await client.request('fake/endTurn', { threadId: 'thr-1' }) // ended in Codex, turn/completed not yet here
+  assert.deepEqual(await sessions.send('cx-1', { message: 'Fix the test.' }), { delivered: 'new_turn', turn_id: 'turn-2' })
+  const starts = await sent('turn/start')
+  assert.deepEqual([(await sent('turn/steer')).length, starts[1]?.sandboxPolicy], [1, starts[0]?.sandboxPolicy])
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-1') }) // the late one is not taken for turn-2's
+  assert.equal(sessions.report('cx-1')?.state, 'running')
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-2') })
+  await assert.rejects(sessions.send('cx-1', { message: 'More.', mode: 'steer' }), code('bad_input'))
+  assert.deepEqual(await sessions.send('cx-1', { message: 'More.', model: 'gpt-other', effort: 'high' }), { delivered: 'new_turn', turn_id: 'turn-3' })
+  const third = (await sent('turn/start'))[2]
+  assert.deepEqual([third?.model, third?.effort, sessions.report('cx-1')?.model, sessions.report('cx-1')?.effort], ['gpt-other', 'high', 'gpt-other', 'high'])
+  assert.equal((await sent('turn/steer')).length, 1)
+})
+
+test('stop interrupt ends the turn once and keeps the thread', async (t) => {
+  const { sessions, events, sent } = setup(t)
+  await sessions.start(task)
+  assert.equal(await sessions.stop('cx-1', 'interrupt'), 'interrupted')
+  assert.deepEqual(await sent('turn/interrupt'), [{ threadId: 'thr-1', turnId: 'turn-1' }])
+  await sleep(100) // the fake's own turn/completed arrives and is not counted again
+  assert.deepEqual(events.filter((event) => event.type === 'turn.completed').map((event) => event.status), ['interrupted'])
+  assert.equal((await sessions.send('cx-1', { message: 'Carry on.' })).delivered, 'new_turn')
+})
+
+test('stop close interrupts, unsubscribes and drops later notifications', async (t) => {
+  const { sessions, events, sent, note } = setup(t)
+  await sessions.start(task)
+  assert.equal(await sessions.stop('cx-1', 'close'), 'closed')
+  assert.deepEqual([(await sent('turn/interrupt')).length, await sent('thread/unsubscribe')], [1, [{ threadId: 'thr-1' }]])
+  assert.equal(events.at(-1)?.type, 'session.closed')
+  const seen = events.length
+  await note('item/completed', onRoot(message('Too late.')))
+  assert.deepEqual([events.length, sessions.report('cx-1')?.final_message, sessions.report('cx-1')?.state], [seen, null, 'closed'])
+  await assert.rejects(sessions.send('cx-1', { message: 'Hello?' }), code('bad_input'))
 })
 
 test('threads outside the allow-list are ignored', async (t) => {
