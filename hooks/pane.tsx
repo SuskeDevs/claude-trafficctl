@@ -2,19 +2,21 @@
 // usage and the saved defaults; the drawing; the node list as Buttons with
 // hotkeys, which is the picker; and the picked node's details. The drawing is a
 // Raster of box-drawing characters on the terminal from 44 columns, a text tree
-// below that and in the inline seat, and an Svg with the product icons on the
-// desktop, VS Code and mobile, where a minimized pane shows the widget glance.
-// There a list row is a Box of the kind's 16 pixel icon and the Button, since a
-// Button holds only strings and Text; the terminal keeps the ✻ and ✾ glyphs.
+// below that and in the inline seat, native cards in the desktop app (cards.tsx),
+// and an Svg with the product icons in VS Code and on mobile. Off the terminal a
+// minimized pane shows the widget glance, and a list row is a Box of the kind's
+// 16 pixel icon and the Button, since a Button holds only strings and Text; the
+// terminal keeps the ✻ and ✾ glyphs.
 // The header wraps rather than cuts: counts first, then Codex usage and defaults.
 // Read-only: nothing here sends text to an agent or answers an approval.
 
 import { atom, read, update } from 'claude-code'
-import type { ElementConstructor, EngineInterface, On, SvgProps, ThemeKey } from 'claude-code'
+import type { AgentInfo, ElementConstructor, EngineInterface, On, SvgProps } from 'claude-code'
 import type { Graph, GraphNode } from '../types'
 import type { Approval } from './approvals'
 import { describe } from './approvals'
 import { callIfUp } from './bridge-client'
+import { statusKey, swarmCards } from './cards'
 import { getDefaults } from './defaults'
 import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
 import { iconPaths, iconSvg, kindClass, svgAlt, svgLayout, svgSize, svgSource } from './draw-svg'
@@ -45,13 +47,6 @@ type Report = { thread_id: string; final_message: string | null; log_path: strin
 
 const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
 
-function statusKey(n: GraphNode): ThemeKey {
-  if (n.approvals > 0 || n.status === 'needs-approval' || n.status === 'needs-answer') return 'warning'
-  if (n.status === 'done') return 'success'
-  if (n.status === 'failed') return 'error'
-  return n.status === 'working' ? (isCodex(n) ? 'suggestion' : 'claude') : 'inactive'
-}
-
 function counts(g: Graph): string {
   const of = (test: (n: GraphNode) => boolean): number => g.nodes.filter(test).length
   const [working, done, failed, approvals] = [of((n) => isLive(n.status)), of((n) => n.status === 'done'), of((n) => n.status === 'failed'), g.approvals.length]
@@ -63,7 +58,10 @@ const usage = (g: Graph): string =>
 
 async function defaultsLine($: EngineInterface): Promise<string> {
   const { codex, claude } = await getDefaults($)
-  const parts = [codex && `Codex ${[codex.model, codex.effort, codex.tier].filter(Boolean).join(' ')}`, claude && `Claude ${[claude.model, claude.effort].filter(Boolean).join(' ')}`]
+  const parts = [
+    codex && `Codex ${[runOf(codex.model, codex.effort ?? undefined), codex.tier].filter(Boolean).join(' ')}`,
+    claude && `Claude ${runOf(claude.model, claude.effort ?? undefined)}`,
+  ]
   const saved = parts.filter((part): part is string => typeof part === 'string')
   return saved.length === 0 ? '' : `Defaults: ${saved.join('; ')}`
 }
@@ -123,9 +121,25 @@ function readIcons($: EngineInterface): Promise<NodeIcons | undefined> {
   return icons
 }
 
+/**
+ * The agent's entry in `$.agent.list()`, whose id the transcript view takes;
+ * none once the agent has left the list, so no button is drawn for it.
+ */
+async function listedAgent($: EngineInterface, n: GraphNode): Promise<AgentInfo | undefined> {
+  if (n.kind !== 'claude') return undefined
+  const agents = await $.agent.list().catch((err: unknown) => {
+    $.ui.log(`reading the agent list for the transcript button failed: ${String(err)}`, { to: 'debug' })
+    return []
+  })
+  return agents.find((a) => `a:${a.id}` === n.id)
+}
+
+/** The View transcript press: the agent's transcript in the main view, or a toast saying why not. */
 async function viewTranscript($: EngineInterface, agentId: string): Promise<void> {
   const shown = await $.ui.view({ agentId })
-  if (shown.deny !== undefined) $.ui.toast(`No transcript to show: ${shown.deny}`)
+  if (shown.deny === undefined) return
+  $.ui.log(`showing the transcript of agent ${agentId} was refused: ${shown.deny}`, { to: 'debug' })
+  $.ui.toast(`No transcript to show: ${shown.deny}`)
 }
 
 /** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
@@ -197,11 +211,16 @@ export function addPaneHooks(on: On): void {
       const got = await readIcons($)
       if (got !== undefined) rowIcons = { Svg, sources: got.rows }
       if (e.props.placement === 'widget') return widgetGlance(g, elements, got?.rows)
-      // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
-      // tokens, activity or Elapsed hands the surface an Svg equal to the last (SvgProps takes no key).
-      const flows = recentFlows(g.nodes, await $.clock.now())
-      const source = svgSource(svgLayout(g.nodes, e.props.bodyColumns), g.nodes, node?.id, flows, got?.paths)
-      drawing = [<Svg source={source} alt={svgAlt(g.nodes)} {...svgSize(source, e.props.bodyColumns)} isInteractive />]
+      if (e.surface === 'desktop') {
+        // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame.
+        drawing = [swarmCards(g, node?.id, elements, got?.rows)]
+      } else {
+        // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
+        // tokens, activity or Elapsed hands the surface an Svg equal to the last (SvgProps takes no key).
+        const flows = recentFlows(g.nodes, await $.clock.now())
+        const source = svgSource(svgLayout(g.nodes, e.props.bodyColumns), g.nodes, node?.id, flows, got?.paths)
+        drawing = [<Svg source={source} alt={svgAlt(g.nodes)} {...svgSize(source, e.props.bodyColumns)} isInteractive />]
+      }
     }
 
     const list = treeRows(g.nodes).map(({ node: n, depth }, i) => {
@@ -222,13 +241,14 @@ export function addPaneHooks(on: On): void {
         </Box>
       )
     })
+    const agent = node === undefined ? undefined : await listedAgent($, node)
     const detail = node === undefined ? [] : [
       <Text wrap="truncate-end">
         <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>
         {' · '}<Text color={statusKey(node)}>{STATUS_LABEL[node.status]}</Text>
       </Text>,
       ...(await details($, g, node)).map(([key, value]) => <Text wrap="truncate-end"><Text dimColor>{key.padEnd(13)}</Text>{oneLine(value)}</Text>),
-      ...(node.kind === 'claude' ? [<Button key="transcript" onPress={() => viewTranscript($, node.id.slice(2))}>View transcript</Button>] : []),
+      ...(agent === undefined ? [] : [<Button key="transcript" onPress={() => viewTranscript($, agent.id)}>View transcript</Button>]),
       ...(node.kind === 'codex' ? [
         <Text><Text dimColor>{'Resume'.padEnd(13)}</Text>{`codex resume ${node.id.slice(2)}`}</Text>,
         <Button key="copy-resume" onPress={(press) => $.ui.copy({ text: `codex resume ${node.id.slice(2)}`, surface: press.surface })}>Copy</Button>,

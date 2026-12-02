@@ -9,7 +9,7 @@
 // anything else hands the surface the same string and the frame is left alone.
 
 import type { GraphNode, NodeKind, NodeStatus } from '../types'
-import { fitWords, modelName, runOf } from './draw-text'
+import { boxLabel, fitWords, modelName, runOf } from './draw-text'
 import { layout, roomyLayout } from './layout'
 import type { Box, Edge, Layout, LayoutNode, LayoutOptions } from './layout'
 
@@ -113,7 +113,7 @@ function metaOf(n: GraphNode): string {
 function titleOf(n: GraphNode, lean: boolean): string {
   const head = `${cut(n.label, 80)}, ${KIND[n.kind]}${n.role === undefined ? '' : ` (${cut(n.role, 40)})`}: ${statusWord(n.status)}`
   if (lean) return head
-  const run = [n.model, n.effort].filter((b) => b !== undefined && b !== '').join(', ')
+  const run = runOf(n.model, n.effort)
   const open = n.approvals > 0 ? `${n.approvals} approval${n.approvals === 1 ? '' : 's'} open` : undefined
   return [head, ...[run, open].filter((b): b is string => b !== undefined && b !== '')].map((b) => cut(b, 200)).join('; ')
 }
@@ -144,7 +144,7 @@ function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: 
   const y = lean ? r.h / 2 + 5 : 25
   const classes = ['node', `k-${kind}`, `s-${n.status}`, n.kind === 'codex-sub' ? 'sub' : '', amber(n) ? 'appr' : '', FINISHED.has(n.status) ? 'end' : '']
   // 9 px a character for the 15 px bold label keeps a wide label clear of the status dot; 7.6 for the 12.5 px monospace line.
-  const label = fitWords(n.label, Math.max(4, Math.floor((r.w - 28 - at) / 9)))
+  const label = boxLabel(n, Math.max(4, Math.floor((r.w - 28 - at) / 9)))
   const meta = lean ? '' : `<text class="meta" x="12" y="${r.h - 12}">${escapeXml(fitWords(metaOf(n), Math.max(4, Math.floor((r.w - 22) / 7.6))))}</text>`
   const badge = n.approvals > 0
     ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="10"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''

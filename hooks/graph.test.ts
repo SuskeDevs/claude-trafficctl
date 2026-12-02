@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { Graph } from '../types'
 import { bootBridge, CORE } from './fake-bridge'
-import { EMPTY_GRAPH, reduceAgentList, reduceAgentReport, reduceAgentSpawn, reduceBridgeEvents, reduceSnapshot, reduceTurnComplete } from './graph'
+import { EMPTY_GRAPH, reduceAgentList, reduceAgentReport, reduceAgentSpawn, reduceAgentTurnStart, reduceBridgeEvents, reduceSnapshot, reduceTurnComplete } from './graph'
 
 const T = 1_000
 const spawned = (agentId: string, parentAgentId?: string, extra: Partial<AgentSpawnInput> = {}) =>
@@ -69,6 +69,30 @@ test('the status mapping of plan 10, for Claude agents and Codex threads', () =>
   ]
   const root = (list: object[]) => node(events(EMPTY_GRAPH, [started('t-root', 'main'), { type: 'turn.started', thread_id: 't-root' }, ...list]), 'c:t-root')?.status
   expect(cases.map(([list]) => root(list))).toEqual(cases.map(([, mapped]) => mapped))
+})
+
+test('a report\'s end status holds while the list still shows the agent running or idle; a new turn, or a later start, opens it again', () => {
+  let g = reduceAgentList(reduceAgentSpawn(EMPTY_GRAPH, spawned('a1'), T), [info('a1', 'running')], T)
+  g = reduceAgentReport(g, { agentId: 'a1', subagentType: 'general-purpose', status: 'completed' }, T + 10)
+  expect(node(g, 'a:a1')).toMatchObject({ status: 'done', reportedAt: T + 10, endedAt: T + 10 })
+  // A finished background agent stays listed: running a moment more, then idle. Its other fields still update.
+  for (const status of ['running', 'idle', 'waiting', 'pending']) {
+    g = reduceAgentList(g, [info('a1', status, { tokenCount: 900 })], T + 20)
+    expect(node(g, 'a:a1')).toMatchObject({ status: 'done', endedAt: T + 10, tokens: 900 })
+  }
+  // A turn in its loop opens it again: working, and the list's status counts once more.
+  const reopened = reduceAgentTurnStart(g, 'a1')
+  expect([node(reopened, 'a:a1')?.status, node(reopened, 'a:a1')?.reportedAt, node(reopened, 'a:a1')?.endedAt]).toEqual(['working', undefined, undefined])
+  expect(node(reduceAgentList(reopened, [info('a1', 'idle')], T + 30), 'a:a1')?.status).toBe('idle')
+  // A turn start for an agent never reported, or for one not on the graph, changes nothing.
+  expect([reduceAgentTurnStart(reopened, 'a1'), reduceAgentTurnStart(g, 'a9')]).toEqual([reopened, g])
+  // The list showing it running with a start after the report opens it too; one with the old start does not.
+  expect(node(reduceAgentList(g, [info('a1', 'running', { startTime: T + 5 })], T + 40), 'a:a1')?.status).toBe('done')
+  const later = node(reduceAgentList(g, [info('a1', 'running', { startTime: T + 50 })], T + 60), 'a:a1')
+  expect([later?.status, later?.reportedAt]).toEqual(['working', undefined])
+  // A failed or stopped report holds the same way.
+  const failed = reduceAgentReport(reopened, { agentId: 'a1', subagentType: 'general-purpose', status: 'failed' }, T + 70)
+  expect(node(reduceAgentList(failed, [info('a1', 'running')], T + 80), 'a:a1')?.status).toBe('failed')
 })
 
 // The bridge's events for live run d (plan 4.5, fixture live-d-subagent.jsonl), as its
@@ -160,6 +184,25 @@ test('the agent list is read every 2 s while a Claude agent runs, and no more on
   await b.clock.advance(1500)
   await b.clock.advance(10_000)
   expect([reads, node(writes.at(-1)!, 'a:a1')?.status]).toEqual([2, 'done'])
+})
+
+test('live: after an agent\'s report the poll cannot flip its node back; its next turn starts it again', async ($, on) => {
+  const list = [info('a1', 'running')]
+  on('agent.list', () => ({ value: list }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  const writes = watch(on)
+  const b = await bootBridge($, on)
+  await spawn($)
+  await b.clock.advance(2500)
+  expect(node(writes.at(-1)!, 'a:a1')?.status).toBe('working')
+  await $.agent.report({ agentId: 'a1', subagentType: 'general-purpose', provider: CORE, status: 'completed', text: 'report' })
+  await b.clock.advance(10_000)
+  expect(node(writes.at(-1)!, 'a:a1')?.status).toBe('done')
+  // Resumed: a turn starts in its loop, and the poll runs again.
+  await $.turn.start({ text: 'more', turnId: 'u-9', agentId: 'a1' })
+  list[0] = info('a1', 'running', { tokenCount: 4000 })
+  await b.clock.advance(2500)
+  expect(node(writes.at(-1)!, 'a:a1')).toMatchObject({ status: 'working', tokens: 4000 })
 })
 
 test('after /clear, an agent-list poll scheduled before it adds nothing back to the reset graph', async ($, on) => {

@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { AgentInfo, On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { bootBridge, CORE, posts } from './fake-bridge'
@@ -13,12 +13,18 @@ const APPROVAL = {
   files: [], questions: [], decisions: [], age_s: 3,
 }
 
+const listed = (id: string) => ({ id, status: 'running', description: 'auth manager', type: 'general-purpose', label: 'auth manager', startTime: 0, cwd: '/home/u/repo', tokenCount: 0, kind: 'local_agent' }) as unknown as AgentInfo
+
 /** A session with main, one Claude agent, and a Codex session with a subagent and an open approval. */
 async function swarmOf($: Engine, on: On) {
   const opens: Record<string, unknown>[] = []
   const views: object[] = []
+  const toasts: string[] = []
+  const agents = { list: [listed('a1')], deny: undefined as string | undefined }
   on('ui.open', (_, e) => (opens.push(e as unknown as Record<string, unknown>), { value: { isPlaced: true } }))
-  on('ui.view', (_, e) => (views.push(e), { value: {} }))
+  on('ui.view', (_, e) => (views.push(e), { value: agents.deny === undefined ? {} : { deny: agents.deny } }))
+  on('ui.toast', (_, e) => (toasts.push(e.text), { value: undefined }))
+  on('agent.list', () => ({ value: agents.list }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   const b = await bootBridge($, on)
   b.routes['GET /status'] = () => ({
@@ -35,7 +41,7 @@ async function swarmOf($: Engine, on: On) {
     { type: 'approval.opened', session_id: 'cx-1', thread_id: 't-root', approval_id: 'ap-1' },
   ])
   await b.clock.advance(500)
-  return { b, opens, views }
+  return { b, opens, views, toasts, agents }
 }
 
 test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotkey per node', async ($, on) => {
@@ -52,13 +58,13 @@ test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotk
   ui = await mount($, { bodyColumns: 30 })
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
   expect((await ui.findAll({ type: 'Text', text: /─ / })).map((t) => t.text))
-    .toEqual(['├─ ✻ ● auth manager  m', '└─ ✾ ! auth-refactor  gpt-x low', '   └─ ✾ ○ mapper  gpt-x low'])
+    .toEqual(['├─ ✻ ● auth manager  m', '└─ ✾ ! auth-refactor  GPT X Low', '   └─ ✾ ○ mapper  GPT X Low'])
   await ui.unmount()
 
   // Inline: the header and the text tree, no list.
   ui = await mount($, { placement: 'inline' })
   expect([await ui.find({ type: 'Raster' }), await ui.find({ type: 'Button' })]).toEqual([undefined, undefined])
-  expect((await ui.find({ type: 'Text', text: /mapper/ }))?.text).toBe('   └─ ✾ ○ mapper  gpt-x low')
+  expect((await ui.find({ type: 'Text', text: /mapper/ }))?.text).toBe('   └─ ✾ ○ mapper  GPT X Low')
   await ui.unmount()
 })
 
@@ -74,7 +80,7 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(await text(/^Last message/)).toBe('Last message Refactored the token check.')
   expect(await text(/^Approval/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
   expect(await text(/^Owner/)).toBe('Owner        main')
-  expect(await text(/^Model/)).toBe('Model        gpt-x low')
+  expect(await text(/^Model/)).toBe('Model        GPT X Low (gpt-x)')
   expect(await ui.find({ type: 'Button', key: 'transcript' })).toBeUndefined()
 
   await ui.press({ key: 'a:a1' })
@@ -94,6 +100,23 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   await b.clock.advance(500)
   await ui.press({ key: 'a:a2' })
   expect([await text(/Claude subagent ·/), await text(/^Task/)]).toEqual(['planner · Claude subagent · working', 'Task         Plan two Codex workstreams and review them'])
+  await ui.unmount()
+})
+
+test('View transcript takes the agent\'s id in the agent list, toasts why when the view is refused, and is not drawn once the agent has left the list', async ($, on) => {
+  const { b, views, toasts, agents } = await swarmOf($, on)
+  const ui = await mount($)
+  await ui.press({ key: 'a:a1' })
+  agents.deny = 'the session draws no main view here'
+  await ui.press({ key: 'transcript' })
+  expect([views, toasts, b.logs.filter((l) => l.includes('refused'))])
+    .toEqual([[{ agentId: 'a1' }], ['No transcript to show: the session draws no main view here'], ['showing the transcript of agent a1 was refused: the session draws no main view here']])
+  // The agent leaves the list: no button on the next drawing.
+  agents.list = []
+  await b.clock.advance(2500)
+  await ui.press({ key: 'main' })
+  await ui.press({ key: 'a:a1' })
+  expect(await ui.find({ type: 'Button', key: 'transcript' })).toBeUndefined()
   await ui.unmount()
 })
 

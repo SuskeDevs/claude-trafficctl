@@ -1,6 +1,6 @@
 {
   "name": "claudecode-codex-swarm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "The codex-swarm Claude Code plugin and its bridge to Codex.",
   "license": "MIT",

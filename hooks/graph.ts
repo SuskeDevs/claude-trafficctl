@@ -2,10 +2,12 @@
 // and the Codex sessions and their subagents, as one Shaped $.state value. The
 // reducers are pure. The wiring feeds them from the agent and turn hooks, a poll
 // of $.agent.list() while a Claude agent runs, and the bridge's events and
-// snapshots. While the pane or the band is shown, the poll runs every 500 ms and
-// the graph is written at most every 200 ms; otherwise every 2 s and 500 ms. A
-// change that leaves the graph as it was writes nothing. Finished nodes stay
-// until the session ends.
+// snapshots. An agent's report has the last word on its end until the agent
+// starts a new turn, since the list still shows a finished background agent.
+// While the pane or the band is shown, the poll runs every 500 ms and the graph
+// is written at most every 200 ms; otherwise every 2 s and 500 ms. A change that
+// leaves the graph as it was writes nothing. Finished nodes stay until the
+// session ends.
 
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentReportInput, AgentSpawnInput, EngineInterface, On, TurnCompleteInput } from 'claude-code'
@@ -100,17 +102,35 @@ export function reduceAgentSpawn(
 }
 
 /**
+ * A reported agent's node opened again, as the agent starts a new turn: working,
+ * and its status the agent list's again. Any other node is left as it is.
+ */
+function reopen(g: Graph, id: string): Graph {
+  const before = g.nodes.find((n) => n.id === id)
+  if (before?.reportedAt === undefined) return g
+  const node: GraphNode = { ...before, status: 'working' }
+  delete node.reportedAt
+  delete node.endedAt
+  return { ...g, nodes: g.nodes.map((n) => (n === before ? node : n)) }
+}
+
+/**
  * Status, tokens, model and effort of each listed agent; an agent on the session's
  * effort has none set, so the effort its last request carried. A workflow's agents
  * are never listed. The same graph comes back when the list changes nothing.
+ * After an agent's report the list keeps its other fields but not the status,
+ * unless it shows the agent running again with a start after the report.
  */
 export function reduceAgentList(g: Graph, list: readonly AgentInfo[], now: number): Graph {
   let next = g
   for (const a of list) {
     const id = agentNode(a.id)
+    const reportedAt = next.nodes.find((n) => n.id === id)?.reportedAt
+    if (reportedAt !== undefined && a.status === 'running' && a.startTime > reportedAt) next = reopen(next, id)
+    const held = next.nodes.find((n) => n.id === id)?.reportedAt !== undefined
     next = put(next, id, {
       kind: 'claude', parentId: parentOf(next, a.parentId), label: a.name ?? a.description, task: a.description, role: a.type,
-      status: CLAUDE[a.status] ?? 'working', model: a.model, effort: level(a.effort ?? a.lastRequest?.effort), tokens: a.tokenCount, contextWindow: a.contextWindowSize,
+      status: held ? undefined : CLAUDE[a.status] ?? 'working', model: a.model, effort: level(a.effort ?? a.lastRequest?.effort), tokens: a.tokenCount, contextWindow: a.contextWindowSize,
       cwd: a.cwd, activity: a.label === a.description ? undefined : a.label.split('\n')[0], startedAt: has(next, id) ? undefined : a.startTime,
     }, now)
   }
@@ -125,11 +145,16 @@ export function reduceTurnComplete(g: Graph, e: Pick<TurnCompleteInput, 'agentId
   return put(g, node.id, { status: e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'failed' }, now)
 }
 
+/** An agent's report: its end status, which holds until the agent starts a new turn. */
 export function reduceAgentReport(g: Graph, e: Pick<AgentReportInput, 'agentId' | 'parentAgentId' | 'subagentType' | 'status'>, now: number): Graph {
   const status: NodeStatus = e.status === 'completed' ? 'done' : e.status
   const id = agentNode(e.agentId)
-  return settle(put(g, id, has(g, id) ? { status } : { kind: 'claude', parentId: parentOf(g, e.parentAgentId), label: e.subagentType, status }, now))
+  const fields: Partial<GraphNode> = has(g, id) ? { status } : { kind: 'claude', parentId: parentOf(g, e.parentAgentId), label: e.subagentType, status }
+  return settle(put(g, id, { ...fields, reportedAt: now }, now))
 }
+
+/** A turn starting in an agent's loop: a reported agent runs again. */
+export const reduceAgentTurnStart = (g: Graph, agentId: string): Graph => reopen(g, agentNode(agentId))
 
 function reduceEvent(g: Graph, e: GraphEvent, now: number): Graph {
   const id = codexNode(e.thread_id)
@@ -346,7 +371,9 @@ export async function graphReport($: EngineInterface, e: AgentReportInput): Prom
 
 export function addGraphHooks(on: On): void {
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await change($, (g, now) => put(g, 'main', { status: 'working', startedAt: g.nodes[0]?.startedAt || now }, now))
+    const agentId = e.agentId
+    if (agentId === undefined) await change($, (g, now) => put(g, 'main', { status: 'working', startedAt: g.nodes[0]?.startedAt || now }, now))
+    else await change($, (g) => reduceAgentTurnStart(g, agentId))
     return next(e)
   })
   on('turn.complete', async ($, e, next) => {

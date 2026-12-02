@@ -35,18 +35,33 @@ export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim(
 
 // A Claude model id: family then version (claude-opus-5-5) or version then family (claude-3-5-sonnet), and an optional date.
 const CLAUDE_ID = /^claude-(?:([a-z]+)-(\d{1,2}(?:-\d{1,2})*)|(\d{1,2}(?:-\d{1,2})*)-([a-z]+))(?:-\d{8})?$/
+/** The Claude model names the Agent tool takes. */
+const CLAUDE_ALIAS = /^(fable|opus|sonnet|haiku)$/
+const titled = (word: string): string => (word === '' ? '' : `${word[0]!.toUpperCase()}${word.slice(1)}`)
 
-/** A model id in words: `claude-fable-5-2` is "Fable 5.2". Any other id, every `gpt-*` one too, stays as it is. */
+/**
+ * A model id in words, the one helper every surface names a model with:
+ * `claude-fable-5-2` is "Fable 5.2", `opus` is "Opus", `gpt-6.2-sol` is
+ * "GPT 6.2 Sol" (any `gpt-` id is "GPT" and the rest, each part capitalised).
+ * Any other id stays as it is.
+ */
 export function modelName(id: string): string {
+  if (/^gpt-./i.test(id)) return ['GPT', ...id.slice(4).split('-').filter((part) => part !== '').map(titled)].join(' ')
+  if (CLAUDE_ALIAS.test(id)) return titled(id)
   const m = CLAUDE_ID.exec(id)
   const family = m?.[1] ?? m?.[4]
   const version = m?.[2] ?? m?.[3]
-  return family === undefined || version === undefined ? id : `${family[0]!.toUpperCase()}${family.slice(1)} ${version.replace(/-/g, '.')}`
+  return family === undefined || version === undefined ? id : `${titled(family)} ${version.replace(/-/g, '.')}`
 }
 
-/** A model in words and its effort: "Fable 5.2 high", "gpt-6.2-sol low"; empty when neither is known. */
+const EFFORT: Record<string, string> = { low: 'Low', medium: 'Med', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra' }
+
+/** An effort in words: Low, Med, High, XHigh, Max, Ultra; another level capitalised, a number as it is. */
+export const effortName = (effort: string): string => EFFORT[effort.toLowerCase()] ?? titled(effort)
+
+/** A model in words and its effort: "Fable 5.2 High", "GPT 6.2 Sol Low"; empty when neither is known. */
 export const runOf = (model: string | undefined, effort: string | undefined): string =>
-  oneLine(`${model === undefined ? '' : modelName(model)} ${effort ?? ''}`)
+  oneLine(`${model === undefined ? '' : modelName(model)} ${effort === undefined ? '' : effortName(effort)}`)
 
 /**
  * Text cut to `max` characters after its last whole word that fits, with an
@@ -61,6 +76,21 @@ export function fitWords(text: string, max: number): string {
   while (cut > 0 && !ends(cut)) cut -= 1
   const words = chars.slice(0, cut).join('').replace(/[\s,;:.!?-]+$/, '')
   return `${words === '' ? chars.slice(0, Math.max(0, max - 1)).join('') : words}…`
+}
+
+/**
+ * The short label a box, card or widget row shows; the list and the detail
+ * keep the full one. A node's own name stands (a Claude agent's `name`, a
+ * Codex session's name or nickname). A label that is the Agent call's
+ * description (`label` equal to `task`) gives the words after its first colon
+ * ("Workstream B: title case" is "title case"), or the whole of it when nothing
+ * follows the colon or there is none. Cut after a whole word at `max` characters.
+ */
+export function boxLabel(n: Pick<GraphNode, 'label' | 'task'>, max = Infinity): string {
+  const text = oneLine(n.label)
+  const colon = n.task !== undefined && n.label === n.task ? text.indexOf(':') : -1
+  const rest = colon < 0 ? '' : text.slice(colon + 1).trim()
+  return fitWords(rest === '' ? text : rest, max)
 }
 
 /** A node's model and effort in words, else its role. */

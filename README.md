@@ -11,20 +11,20 @@ Swarm  3 working · 1 approval · 1 done  Codex usage 2%
 
                                  ╭──────────────────╮
                                  │ ✻ ◦ main         │
-                                 │ Opus 5.5 medium  │
+                                 │ Opus 5.5 Med     │
                                  ╰─────────┬────────╯
                                            │
           ┌─────────────────────┬──────────┴──────────┬─────────────────────┐
 ╭─────────┴────────╮  ╔═════════╧════════╗  ╭─────────┴────────╮  ╭─────────┴────────╮
 │ ✾ ● parser-review│  ║ ✾ ! fetch-check  ║  │ ✾ ✓ test-run     │  │ ✾ ● rate-limiter…│
-│ gpt-6.2-sol low  │  ║ gpt-6.2-sol low  ║  │ gpt-6.2-sol low  │  │ gpt-fake medium  │
+│ GPT 6.2 Sol Low  │  ║ GPT 6.2 Sol Low  ║  │ GPT 6.2 Sol Low  │  │ GPT Fake Med     │
 ╰──────────────────╯  ╚══════════════════╝  ╰──────────────────╯  ╰──────────────────╯
 
-1: ✻ ◦ main idle · Opus 5.5 medium
-2:   ✾ ● parser-review working · gpt-6.2-sol low
-3:   ✾ ! fetch-check working · gpt-6.2-sol low
-4:   ✾ ✓ test-run done · gpt-6.2-sol low
-5:   ✾ ● rate-limiter-workstream-a working · gpt-fake medium
+1: ✻ ◦ main idle · Opus 5.5 Med
+2:   ✾ ● parser-review working · GPT 6.2 Sol Low
+3:   ✾ ! fetch-check working · GPT 6.2 Sol Low
+4:   ✾ ✓ test-run done · GPT 6.2 Sol Low
+5:   ✾ ● rate-limiter-workstream-a working · GPT Fake Med
 ```
 
 ## Set it up with your agent

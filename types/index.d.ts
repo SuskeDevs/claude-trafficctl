@@ -39,6 +39,12 @@ export type GraphNode = {
   cwd?: string
   startedAt: number
   endedAt?: number
+  /**
+   * When a Claude agent's report gave its end status. Until the agent starts a
+   * new turn, the agent list cannot change that status: a finished background
+   * agent stays listed (it can be resumed) as running or idle.
+   */
+  reportedAt?: number
   /** One line: the latest progress summary or the running item. */
   activity?: string
   /** 'cx-N', on a Codex root. */

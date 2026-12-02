@@ -1,6 +1,6 @@
 {
   "name": "codex-swarm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph.",
   "author": {
     "name": "claudecode-codex-swarm contributors"

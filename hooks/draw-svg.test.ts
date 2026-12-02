@@ -96,7 +96,10 @@ test('boxes widen from 18 to 28 cells while the tree fits; the label is cut afte
   const width = (columns: number) => roomyLayout(MOCKUP, columns, SVG_LAYOUT, SVG_WIDEST).boxes[0]!.w
   expect([width(200), width(90), width(40)]).toEqual([28, 21, 18])
   const named = [node('main', undefined, 'main', 'working', { label: 'Plan two Codex workstreams', model: 'claude-fable-5-2' })]
-  expect(draw(named)).toContain('>Plan two…</text><text class="meta" x="12" y="50">Fable 5.2 high</text>')
+  expect(draw(named)).toContain('>Plan two…</text><text class="meta" x="12" y="50">Fable 5.2 High</text>')
+  // A label that is the Agent call's description shows the words after its colon; the hover title keeps it whole.
+  const described = [node('main', undefined, 'main', 'working', { label: 'Workstream B: title case', task: 'Workstream B: title case' })]
+  expect(draw(described)).toMatch(/<title>Workstream B: title case, main session: working; model-x High<\/title>.*>title case<\/text>/)
 })
 
 test('a hand-off dot travels its edge, backwards when it goes up; one with no edge between its ends is left out', () => {

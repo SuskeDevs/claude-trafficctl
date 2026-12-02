@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
 import { COLOURS, DEFAULT, RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
-import { fitWords, modelName, runOf, textTree } from './draw-text'
+import { boxLabel, effortName, fitWords, modelName, runOf, textTree } from './draw-text'
 import { roomyLayout } from './layout'
 
 const node = (id: string, kind: GraphNode['kind'], status: GraphNode['status'], extra: Partial<GraphNode> = {}): GraphNode =>
@@ -53,7 +53,7 @@ test('tree mode: corners, the selected double border, and the junctions where ed
   expect([ch(c2, t1.y + 3), ch(c2, t2.y - 2), ch(c2, t2.y - 1), ch(c2, t2.y)]).toEqual(['┬', '│', '│', '┴'])
   // The kind glyph (✻ Claude, ✾ for GPT on Codex nodes), the status glyph, the label, and the second line.
   expect([ch(a1.x + 2, a1.y + 1), ch(a1.x + 4, a1.y + 1), ch(t1.x + 2, t1.y + 1), ch(t1.x + 4, t1.y + 1), ch(main.x + 2, 1)]).toEqual(['✻', '●', '✾', '!', '✻'])
-  expect([[...'auth manager'].map((_, i) => ch(a1.x + 6 + i, a1.y + 1)).join(''), ch(a1.x + 2, a1.y + 2)]).toEqual(['auth manager', 'o'])
+  expect([[...'auth manager'].map((_, i) => ch(a1.x + 6 + i, a1.y + 1)).join(''), ch(a1.x + 2, a1.y + 2)]).toEqual(['auth manager', 'O'])
   expect([...Array(13)].map((_, i) => ch(t1.x + 6 + i, t1.y + 1)).join('')).toBe('auth-refactor')
   expect([fg(a1.x + 2, a1.y + 1), fg(t1.x + 2, t1.y + 1)]).toEqual([COLOURS.claude, COLOURS.codex])
   // Colours: the label in the terminal's own colour, borders by kind or amber while asking, edges amber where an asking child shares them.
@@ -78,15 +78,33 @@ test('every code point is one cell wide and in the BMP, whatever the labels hold
   const { l, ch } = grid(odd, 200)
   const b = l.boxes.find((x) => x.id === 'a:x')!
   expect([...Array(13)].map((_, i) => ch(b.x + 6 + i, b.y + 1)).join('')).toBe('Ñandú ? e? ?…')
-  expect(textTree(NODES)).toEqual(['✻ ● main', '├─ ✻ ● auth manager  opus high', '└─ ✾ ! auth-refactor  gpt-x low', '   └─ ✾ ✓ mapper  explorer'])
+  expect(textTree(NODES)).toEqual(['✻ ● main', '├─ ✻ ● auth manager  Opus High', '└─ ✾ ! auth-refactor  GPT X Low', '   └─ ✾ ✓ mapper  explorer'])
 })
 
-test('model ids in words with the effort after: each family, a dated or older id; unknown and GPT ids as they are', () => {
+test('model ids in words with the effort after: each Claude family, a dated or older id, GPT ids, Agent tool names; unknown ids as they are', () => {
   expect(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-3-5-sonnet-20241022'].map(modelName))
     .toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Haiku 4.5', 'Sonnet 3.5'])
-  expect(['gpt-6.2-sol', 'gpt-5-codex', 'opus', 'claude-next', 'm'].map(modelName)).toEqual(['gpt-6.2-sol', 'gpt-5-codex', 'opus', 'claude-next', 'm'])
-  expect([runOf('claude-fable-5-2', 'high'), runOf('gpt-6.2-sol', 'low'), runOf('claude-opus-5-5', undefined), runOf(undefined, 'max'), runOf(undefined, undefined)])
-    .toEqual(['Fable 5.2 high', 'gpt-6.2-sol low', 'Opus 5.5', 'max', ''])
+  expect(['gpt-6.2-sol', 'gpt-5.6-terra', 'gpt-5-codex', 'gpt-5.1-codex-max', 'gpt-4o-mini', 'GPT-6.2-sol', 'gpt-x'].map(modelName))
+    .toEqual(['GPT 6.2 Sol', 'GPT 5.6 Terra', 'GPT 5 Codex', 'GPT 5.1 Codex Max', 'GPT 4o Mini', 'GPT 6.2 Sol', 'GPT X'])
+  expect(['opus', 'fable', 'claude-next', 'm', 'o3', 'gpt', 'gpt-', 'llama-3-70b'].map(modelName)).toEqual(['Opus', 'Fable', 'claude-next', 'm', 'o3', 'gpt', 'gpt-', 'llama-3-70b'])
+  expect(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'XHIGH', 'minimal', 'none', '3'].map(effortName))
+    .toEqual(['Low', 'Med', 'High', 'XHigh', 'Max', 'Ultra', 'XHigh', 'Minimal', 'None', '3'])
+  expect([
+    runOf('gpt-6.2-sol', 'low'), runOf('claude-opus-5-5', 'high'), runOf('gpt-5.6-terra', 'medium'), runOf('claude-fable-5-2', 'high'),
+    runOf('gpt-6.2-sol', 'xhigh'), runOf('claude-opus-5-5', undefined), runOf(undefined, 'max'), runOf('some-model', 'ultra'), runOf(undefined, undefined),
+  ]).toEqual(['GPT 6.2 Sol Low', 'Opus 5.5 High', 'GPT 5.6 Terra Med', 'Fable 5.2 High', 'GPT 6.2 Sol XHigh', 'Opus 5.5', 'Max', 'some-model Ultra', ''])
+})
+
+test('a box label: the node\'s own name; else the words after the first colon of the description; else the description, cut at a word', () => {
+  const described = (task: string) => ({ label: task, task })
+  // A name stands, colon or not; a Codex node has no task, so its name stands too.
+  expect([boxLabel({ label: 'planner', task: 'Plan three workstreams: A, B and C' }), boxLabel({ label: 'cx-1: auth' })]).toEqual(['planner', 'cx-1: auth'])
+  expect(['Workstream B: title case', 'Workstream C:   roman numerals ', 'Workstream A:', 'Workstream A:   ', 'Plan three Codex workstreams', 'a: b: c'].map((t) => boxLabel(described(t))))
+    .toEqual(['title case', 'roman numerals', 'Workstream A:', 'Workstream A:', 'Plan three Codex workstreams', 'b: c'])
+  // Cut after a whole word to fit, a long remainder too.
+  const long = described('Workstream B: convert every date in the report to ISO form and check the tests')
+  expect([boxLabel(long, 23), boxLabel(long, 13), boxLabel(long), boxLabel(described('Plan three Codex workstreams'), 13)])
+    .toEqual(['convert every date in…', 'convert…', 'convert every date in the report to ISO form and check the tests', 'Plan three…'])
 })
 
 test('a long task is cut after a whole word, inside one only when the first word is too long', () => {
@@ -106,8 +124,11 @@ test('boxes widen with the pane from 20 to 30 columns while the tree fits, and t
   const mode = (columns: number) => { const { l } = grid(THREE, columns, undefined, RASTER_WIDEST); return [l.mode, l.boxes[0]!.w, l.columns] }
   expect([64, 80, 96, 30].map(mode)).toEqual([['tree', 20, 64], ['tree', 25, 79], ['tree', 30, 94], ['indented', 20, 28]])
   const [narrow, wide] = [grid(THREE, 64, undefined, RASTER_WIDEST), grid(THREE, 96, undefined, RASTER_WIDEST)]
-  expect([row(narrow, 'a:a2', 1), row(wide, 'a:a2', 1), row(narrow, 'a:a2', 2)]).toEqual(['✻ ● Plan two…', '✻ ● Plan two Codex…', 'Fable 5.2 high'])
+  expect([row(narrow, 'a:a2', 1), row(wide, 'a:a2', 1), row(narrow, 'a:a2', 2)]).toEqual(['✻ ● Plan two…', '✻ ● Plan two Codex…', 'Fable 5.2 High'])
   // Main's second line: "this session" until its first model request names the model.
   expect([row(narrow, 'main', 2), row(grid([node('main', 'main', 'working', { model: 'claude-opus-5-5', effort: 'xhigh' })], 64), 'main', 2)])
-    .toEqual(['this session', 'Opus 5.5 xhigh'])
+    .toEqual(['this session', 'Opus 5.5 XHigh'])
+  // A box shows the words after the description's colon; the full description stays in the list and the detail.
+  const described = [...NODES, node('a:a3', 'claude', 'working', { parentId: 'main', label: 'Workstream C: roman numerals', task: 'Workstream C: roman numerals' })]
+  expect(row(grid(described, 96, undefined, RASTER_WIDEST), 'a:a3', 1)).toBe('✻ ● roman numerals')
 })
