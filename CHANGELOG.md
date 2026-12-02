@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Renamed. The plugin `codex-swarm` is now `trafficctl`, also called swarm, and the repo and its marketplace are now `claude-trafficctl` (https://github.com/SuskeDevs/claude-trafficctl), in place of `claudecode-codex-swarm`. The README now leads with the view of the swarm, with the Codex tunnel as a part of it.
+- Breaking, so a reinstall is needed: uninstall `codex-swarm@claudecode-codex-swarm`, remove the old marketplace and install `trafficctl@claude-trafficctl` (README, "Moving from codex-swarm"). Saved `/swarm default` values and changed settings do not carry over, so set them again. The tools are now `mcp__trafficctl__<tool>`, so allow rules need the new names. The skills are `trafficctl:codex` and `trafficctl:codex-brief`, and the agent type is `trafficctl:workstream-manager`.
+- The command is now `/trafficctl`, with `/swarm` kept as an alias that does exactly the same.
+- "use trafficctl" or "use swarm" in a prompt brings the plugin in: both names are in the descriptions of the `trafficctl:codex` skill, the `trafficctl:workstream-manager` agent type and the `start` tool.
+- The bridge's socket and log folders are named `claude-trafficctl`, and Codex is told it works through the trafficctl plugin.
+- Includes the 0.1.1 fixes below.
+
 ## 0.1.1
 
 - Desktop app: the graph is drawn as cards made of the app's own text and borders instead of one picture, so it no longer flickers while agents work, and labels are full size and wrap. Children sit indented under their parent. VS Code and mobile keep the picture.

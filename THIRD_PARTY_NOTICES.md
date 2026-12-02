@@ -24,7 +24,7 @@ These parts stay close to the upstream wording and are used under that licence:
 - `SKILL.md`: one coherent outcome per session, and sending only what changed in a follow-up.
 - The final check against "Done when", which follows the upstream verification loop.
 
-Changes made: the skill was rewritten for the codex-swarm tools, its XML block structure was replaced by plain labels, and the upstream recipes, anti-pattern examples and runtime commands were left out.
+Changes made: the skill was rewritten for the trafficctl plugin's Codex tools, its XML block structure was replaced by plain labels, and the upstream recipes, anti-pattern examples and runtime commands were left out.
 
 The rest of the codex-brief guidance (the labels of a brief, the effort table, the advice on Codex subagents and on what the models do by default) follows OpenAI's public prompting guides for GPT-6.2 in Codex and in the API, read on 1 December 2026. It is paraphrased, with no more than short phrases kept.
 

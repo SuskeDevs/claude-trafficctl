@@ -1,6 +1,6 @@
 ---
 name: codex-brief
-description: How to write the brief for a Codex session before calling the codex-swarm start tool, and the follow-up message for send. Covers the parts of a brief, choosing the effort level, asking for Codex subagents, fix rounds and what to leave out.
+description: How to write the brief for a Codex session before calling the trafficctl plugin's start tool, and the follow-up message for send. Covers the parts of a brief, choosing the effort level, asking for Codex subagents, fix rounds and what to leave out.
 ---
 
 # Briefing Codex
@@ -32,7 +32,7 @@ These held for the models this skill was written against. If a model behaves oth
 
 ## Effort
 
-Use the effort the person named, else the saved `/swarm default codex` effort: leave `effort` out and `start` fills it in. With neither, set it by how deep the work goes, not by how long the answer is.
+Use the effort the person named, else the saved `/trafficctl default codex` effort: leave `effort` out and `start` fills it in. With neither, set it by how deep the work goes, not by how long the answer is.
 
 | Work | Effort |
 |---|---|

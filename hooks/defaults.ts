@@ -151,7 +151,7 @@ export async function codexSettings($: EngineInterface, given: { model?: string;
   if (!saved.checked) {
     const listed = await call($, 'GET', '/models')
     const problem = listed.ok ? codexProblem(listed.models as Model[], saved.model, saved.effort, saved.tier) : undefined
-    if (problem !== undefined) return { ...given, filled: [], warning: `The saved Codex default was left out: ${problem} The person can fix it with /swarm default codex.` }
+    if (problem !== undefined) return { ...given, filled: [], warning: `The saved Codex default was left out: ${problem} The person can fix it with /trafficctl default codex.` }
     if (listed.ok) await save($, { ...(await getDefaults($)), codex: { ...saved, checked: true } })
   }
   return { model: given.model ?? saved.model, effort: given.effort ?? saved.effort ?? undefined, serviceTier: saved.tier ?? undefined, filled }

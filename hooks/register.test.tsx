@@ -12,7 +12,7 @@ test('the engine admits the plugin with its hooks module', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  expect(admitted).toContain('codex-swarm hooks/register.tsx')
+  expect(admitted).toContain('trafficctl hooks/register.tsx')
 })
 
 test('register runs with the default settings and adds the bridge, tool, agent, command, graph, band and pane hooks', () => {

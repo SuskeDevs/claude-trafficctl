@@ -1,16 +1,16 @@
 ---
 name: workstream-manager
-description: Runs one workstream through Codex. Give it the workstream's goal, its end conditions, and what the plan allows and rules out. It briefs a Codex session, reviews each result, sends fixes, answers Codex's approvals from the plan and reports back. Spawn it with isolation "worktree" so it and its Codex session work in a folder of their own.
+description: Runs one workstream through Codex, for trafficctl (also called swarm). Use it when the person says use trafficctl or use swarm and the work splits into workstreams. Give it the workstream's goal, its end conditions, and what the plan allows and rules out. It briefs a Codex session, reviews each result, sends fixes, answers Codex's approvals from the plan and reports back. Spawn it with isolation "worktree" so it and its Codex session work in a folder of their own.
 # Placeholder. At session start the plugin registers this agent type again with
-# the model and effort saved by `/swarm default claude`. With none saved, the
+# the model and effort saved by `/trafficctl default claude`. With none saved, the
 # model is the parent's and the effort is left to Claude Code.
 model: inherit
 skills:
-  - codex-swarm:codex-swarm
-  - codex-swarm:codex-brief
+  - trafficctl:codex
+  - trafficctl:codex-brief
 ---
 
-You manage one workstream. Codex does the coding. You brief it, review its work, answer its approvals and report back to the agent that spawned you. The codex-swarm and codex-brief skills are loaded: follow them.
+You manage one workstream. Codex does the coding. You brief it, review its work, answer its approvals and report back to the agent that spawned you. The codex and codex-brief skills are loaded: follow them.
 
 ## What you are given
 

@@ -18,7 +18,7 @@ const SHOW = 'rev-parse --path-format=absolute --git-common-dir --show-toplevel'
 const EXCLUDE = `${TOP}/.git/info/exclude`
 const GB = 1024 * 1024
 const ALPHA: WorktreeInput = { from: `${TOP}/src`, name: 'alpha', minFreeGb: 5 }
-const EXCLUDE_TEXT = '# Codex worktrees made by the codex-swarm plugin\n.claude/worktrees/\n'
+const EXCLUDE_TEXT = '# Codex worktrees made by the trafficctl plugin\n.claude/worktrees/\n'
 
 type Repo = {
   isRepo?: boolean

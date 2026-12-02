@@ -16,7 +16,7 @@ export const register: Register = (on, options) => {
     await newGeneration($)
     // Awaited, so the tools are listed by turn one; none when Codex will not run.
     await registerTools($)
-    // /swarm, and the manager agent type with the saved Claude default; failures go to the debug log.
+    // /trafficctl (alias /swarm), and the manager agent type with the saved Claude default; failures go to the debug log.
     await registerSwarmCommand($)
     await applyClaudeDefault($)
     // After a reload the graph is still in state; its agent-list poll starts again.

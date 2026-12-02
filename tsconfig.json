@@ -13,5 +13,8 @@
     "jsxFactory": "h",
     "jsxFragmentFactory": "Fragment"
   },
-  "include": [".claude-plugin/types", "hooks", "types"]
+  "include": [".claude-plugin/types", "hooks", "types"],
+  // The MCP tools the last session that saved this folder had connected. A tool of
+  // this plugin missing there, as after a rename, sends the check past any memory.
+  "exclude": [".claude-plugin/types/claude-code-mcp"]
 }

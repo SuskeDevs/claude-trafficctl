@@ -69,7 +69,7 @@ export type Graph = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'codex-swarm': {
+    trafficctl: {
       /** Raised at every session.start (a reload too) and session.end; a loop of an older one stops. */
       generation: number
       bridge: Shaped<BridgeRecord | null>

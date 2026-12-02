@@ -31,7 +31,7 @@ test('too narrow for the full text, the band keeps the counts', () => {
 
 const BAND = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 75, scroll: { offset: 0, bodyRows: 4 }, view: {} }
 const mount = ($: Engine, props: Partial<typeof BAND> = {}, surface: 'terminal' | 'desktop' | 'vscode' | 'mobile' = 'terminal') =>
-  $.ui.mount({ plugin: 'codex-swarm', surface, component: 'AbovePrompt', props: { ...BAND, ...props } })
+  $.ui.mount({ plugin: 'trafficctl', surface, component: 'AbovePrompt', props: { ...BAND, ...props } })
 
 test('the band draws from the graph on every surface; nothing when main is alone or a survey holds the band', async ($, on) => {
   const b = await bootBridge($, on)

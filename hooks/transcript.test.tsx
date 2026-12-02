@@ -7,7 +7,7 @@ import type { CodexReport } from './transcript'
 
 const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
 const mount = ($: Engine, surface: 'terminal' | 'desktop') =>
-  $.ui.mount({ plugin: 'codex-swarm', surface, component: 'Pane', requestId: 'swarm', props: PANE })
+  $.ui.mount({ plugin: 'trafficctl', surface, component: 'Pane', requestId: 'swarm', props: PANE })
 
 const MESSAGES: SessionMessage[] = [
   { role: 'user', text: 'Fix the flaky date tests.\nUse UTC.\nRun npm test.', toolUses: [] },

@@ -1,5 +1,5 @@
 // The tools every Claude agent drives Codex with (plan 8), listed as
-// mcp__codex-swarm__<name>. The caller is the agent whose loop made the call
+// mcp__trafficctl__<name>. The caller is the agent whose loop made the call
 // (`main` for the main conversation); the bridge checks it owns the session.
 // Every result is JSON text with `ok`, and a failure is { ok: false, error,
 // message } with the codes of plan 8. The saved Codex default fills in what
@@ -41,7 +41,7 @@ const object = (properties: Record<string, Prop>, required?: string[]): Schema =
 // The input schemas of plan 8.2 to 8.7.
 const SCHEMAS: Record<ToolName, Schema> = {
   start: object({
-    task: { ...TEXT, description: 'The brief. Write it with the codex-swarm:codex-brief skill.' },
+    task: { ...TEXT, description: 'The brief. Write it with the trafficctl:codex-brief skill.' },
     name: { type: 'string', pattern: NAME, description: 'Label on the graph.' },
     model: { type: 'string', description: 'Codex model id. Omit for the saved default, then the Codex config.' },
     effort: EFFORT,
@@ -71,16 +71,16 @@ const SCHEMAS: Record<ToolName, Schema> = {
 }
 
 const DESCRIPTIONS: Record<ToolName, string> = {
-  start: 'Start a Codex session on a task; returns once its first turn runs. Write the task with the codex-swarm:codex-brief skill. ' +
+  start: 'trafficctl (swarm): start a Codex session on a task; returns once its first turn runs. Write the task with the trafficctl:codex-brief skill. ' +
     'Codex works in your own folder unless you give cwd, or worktree for a git worktree of that name. You own the session: check it with status, message it with send, end it with stop.',
   send: 'Send a message to a Codex session you own. It steers the running turn, or starts a new turn when none runs. ' +
-    'Write follow-ups as the codex-swarm:codex-brief skill says. model and effort apply only to a new turn.',
+    'Write follow-ups as the trafficctl:codex-brief skill says. model and effort apply only to a new turn.',
   wait: 'Wait for your Codex sessions. Returns when one finishes (or all, with until all), at once when one needs your approval or answer, ' +
     'or after timeout_s (default 270): then call it again. The result holds every watched session and your open approvals.',
   answer: 'Answer a Codex approval or question. approve what your plan covers, naming that part in reason; ' +
     'approve_for_session also covers repeats this session, but only when the approval\'s decisions list it, else it approves once and says so; ' +
     'deny what it rules out; escalate anything unclear, which asks the person. A question takes approve with answers.',
-  status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals, and the defaults saved with /swarm default. Never waits. ' +
+  status: 'Show your Codex sessions: state, final message, files changed, commands, tokens and open approvals, and the defaults saved with /trafficctl default. Never waits. ' +
     'Give session_id for one session, or all for every Codex session in this Claude session.',
   stop: 'Stop a Codex session you own, or all of yours. interrupt ends the running turn and keeps the session for send; close also ends the session.',
 }
@@ -365,14 +365,14 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   setApprovalSeconds(number(options.approvalSeconds, 120))
   const answer = (result: Result) => ({ result: JSON.stringify(result) })
   const crashed = (err: unknown): Failure => failure('bridge_failed', `the tool failed: ${err instanceof Error ? err.message : String(err)}`)
-  on('tool.run', { tool: 'mcp__codex-swarm__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
-  on('tool.run', { tool: 'mcp__codex-swarm__send' }, async ($, e) => answer(await send($, e).catch(crashed)))
-  on('tool.run', { tool: 'mcp__codex-swarm__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
-  on('tool.run', { tool: 'mcp__codex-swarm__answer' }, async ($, e) => answer(await answerApproval($, e).catch(crashed)))
-  on('tool.call', { tool: 'mcp__codex-swarm__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
-  on('tool.call', { tool: 'mcp__codex-swarm__wait' }, async ($, e, next) => answer(await wait($, e, next.signal).catch(crashed)))
+  on('tool.run', { tool: 'mcp__trafficctl__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__trafficctl__send' }, async ($, e) => answer(await send($, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__trafficctl__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
+  on('tool.run', { tool: 'mcp__trafficctl__answer' }, async ($, e) => answer(await answerApproval($, e).catch(crashed)))
+  on('tool.call', { tool: 'mcp__trafficctl__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
+  on('tool.call', { tool: 'mcp__trafficctl__wait' }, async ($, e, next) => answer(await wait($, e, next.signal).catch(crashed)))
   // A loop that starts while Codex is unavailable is not shown the tools. A
   // loop shown them earlier keeps them, and its calls get `unavailable`.
-  on('tool.offer', { tool: TOOLS.map((name) => `mcp__codex-swarm__${name}` as const), for: 'list' }, async ($, e, next) =>
+  on('tool.offer', { tool: TOOLS.map((name) => `mcp__trafficctl__${name}` as const), for: 'list' }, async ($, e, next) =>
     ((await availabilityNow($)).state === 'unavailable' ? { isOffered: false } : next(e)))
 }

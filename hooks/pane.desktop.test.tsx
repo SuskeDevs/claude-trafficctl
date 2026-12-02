@@ -7,7 +7,7 @@ const PANE = { title: 'Swarm', isFocused: false, bodyColumns: 80, placement: 'do
 const WIDGET = { ...PANE, bodyColumns: 36, placement: 'widget', anchoredEdges: ['bottom', 'right'], scroll: { offset: 0, bodyRows: 8 } } as const
 type Surface = 'desktop' | 'vscode' | 'mobile'
 const mount = ($: Engine, surface: Surface, props: object = PANE) =>
-  $.ui.mount({ plugin: 'codex-swarm', surface, component: 'Pane', requestId: 'swarm', props: props as typeof PANE })
+  $.ui.mount({ plugin: 'trafficctl', surface, component: 'Pane', requestId: 'swarm', props: props as typeof PANE })
 const source = async (ui: { find: (q: { type: 'Svg' }) => Promise<{ props: { source?: unknown } } | undefined> }) => String((await ui.find({ type: 'Svg' }))?.props.source)
 const count = (src: string, part: string) => src.split(part).length - 1
 

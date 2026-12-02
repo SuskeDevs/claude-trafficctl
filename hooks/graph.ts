@@ -24,7 +24,7 @@ type Report = {
 
 const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
 export const EMPTY_GRAPH: Graph = { nodes: [MAIN], codex: 'unused', seq: 0, approvals: [] }
-const graph = atom({ plugin: 'codex-swarm', key: 'graph' } as const, EMPTY_GRAPH, { shape: 'graph-1' })
+const graph = atom({ plugin: 'trafficctl', key: 'graph' } as const, EMPTY_GRAPH, { shape: 'graph-1' })
 const WRITE_MS = { shown: 200, hidden: 500 }
 const POLL_MS = { shown: 500, hidden: 2000 }
 /** The Swarm pane's id: pane.tsx opens it, and the poll asks whether it is shown. */

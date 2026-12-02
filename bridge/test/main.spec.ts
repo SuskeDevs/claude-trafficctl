@@ -12,5 +12,5 @@ const packageJson = new URL('../../../package.json', import.meta.url)
 test('main --version prints its name and the package version, then exits', () => {
   const { version } = JSON.parse(readFileSync(packageJson, 'utf8')) as { version: string }
   const out = execFileSync(process.execPath, [main, '--version'], { encoding: 'utf8', timeout: 10_000 })
-  assert.deepEqual(JSON.parse(out), { name: 'codex-swarm-bridge', version })
+  assert.deepEqual(JSON.parse(out), { name: 'claude-trafficctl-bridge', version })
 })

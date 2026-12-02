@@ -13,8 +13,8 @@ const MANAGER = `${REPO}/.claude/worktrees/manager`
 const ALPHA = `${REPO}/.claude/worktrees/codex-alpha`
 const UNAVAILABLE = { ok: false, error: 'unavailable', message: 'usage limit reached', retry_after: '2030-01-01T00:00:00Z' }
 const NAMES = ['start', 'send', 'wait', 'answer', 'status', 'stop'] as const
-const PROVIDER = { plugin: 'codex-swarm', tier: 'user' } as const
-const tool = (name: string) => `mcp__codex-swarm__${name}` as const
+const PROVIDER = { plugin: 'trafficctl', tier: 'user' } as const
+const tool = (name: string) => `mcp__trafficctl__${name}` as const
 const row = (n: number, owner: string, state = 'running', sandbox = 'workspace-write') => ({ session_id: `cx-${n}`, owner, cwd: REPO, sandbox, state })
 
 function machine(on: On) {
@@ -45,7 +45,7 @@ function machine(on: On) {
     if (argv.startsWith('df ')) return out('Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sdc 900000000 1000 99999999 2% /\n')
     if (argv.includes('rev-parse --verify')) return out('', 1)
     if (argv.startsWith('git ')) return out('') // check-ignore (already ignored) and worktree add
-    if (!w.launchOk) return out('', 1, 'the codex-swarm bridge did not start (code 1)')
+    if (!w.launchOk) return out('', 1, 'the trafficctl bridge did not start (code 1)')
     w.alive = true
     return out(`${JSON.stringify({ pid: 7, socket: 'unused', version: '0.1.0' })}\n`)
   })
@@ -100,7 +100,7 @@ test('the six tools are listed at session start, in the prompt, and the debug la
     expect(t.description.split(/\s+/).length).toBeLessThan(60)
     expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false })
   }
-  expect(w.registered[0]!.description).toContain('codex-swarm:codex-brief')
+  expect(w.registered[0]!.description).toContain('trafficctl:codex-brief')
   expect(w.registered.map((t) => t.inputSchema.required)).toEqual([['task'], ['session_id', 'message'], undefined, ['approval_id', 'decision', 'reason'], undefined, undefined])
   // With CODEX_SWARM_DEBUG_LAUNCH=1 set, a session start still launches nothing.
   expect(w.runs).toEqual(['codex --version'])
@@ -198,7 +198,7 @@ test('status reads the caller\'s sessions, or all, or one by id', async ($, on) 
 test('a bridge that will not start gives bridge_failed with what the launcher said', async ($, on) => {
   await boot($, on, (w) => (w.launchOk = false))
 
-  expect(await use($, 'status')).toEqual({ ok: false, error: 'bridge_failed', message: 'the codex-swarm bridge did not start (code 1)' })
+  expect(await use($, 'status')).toEqual({ ok: false, error: 'bridge_failed', message: 'the trafficctl bridge did not start (code 1)' })
 })
 
 test('send and stop pass the caller and their input to the bridge, and its refusals back', async ($, on) => {

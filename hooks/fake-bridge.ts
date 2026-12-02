@@ -7,7 +7,7 @@ import { mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 type Route = (body: Record<string, unknown>, query: URLSearchParams) => object | Promise<object>
-export const tool = <N extends string>(name: N) => `mcp__codex-swarm__${name}` as const
+export const tool = <N extends string>(name: N) => `mcp__trafficctl__${name}` as const
 /**
  * $.tool.call for a tool named at run time. Typed loosely, so it checks with or
  * without the tools' input types an interactive session lays in

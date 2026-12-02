@@ -39,9 +39,9 @@ const OPEN = { id: PANE, title: 'Swarm', rows: 14 } as const
 const WIDE_TERMINAL = 160
 const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
 const RASTER_FROM = 44
-const selected = atom({ plugin: 'codex-swarm', key: 'selected' } as const, 'main')
-const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as const, false)
-const transcriptOf = atom({ plugin: 'codex-swarm', key: 'transcript' } as const, '')
+const selected = atom({ plugin: 'trafficctl', key: 'selected' } as const, 'main')
+const autoOpened = atom({ plugin: 'trafficctl', key: 'paneAutoOpened' } as const, false)
+const transcriptOf = atom({ plugin: 'trafficctl', key: 'transcript' } as const, '')
 /** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
 let fullscreen: boolean | undefined
 /** The terminal's width, as it says while drawing the band. */
@@ -148,7 +148,7 @@ async function viewTranscript($: EngineInterface, agentId: string, nodeId: strin
   await update($, transcriptOf, () => nodeId)
 }
 
-/** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
+/** /trafficctl (or /swarm): opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
 export async function openPane($: EngineInterface, columns?: number): Promise<string> {
   const opened = await $.ui.open({ ...OPEN, columns: dockColumns(columns ?? terminalColumns), focus: true })
   return opened.isPlaced ? 'Opened the Swarm pane.' : `The Swarm pane is open but not drawn yet: ${opened.reason}`
@@ -184,7 +184,7 @@ export function addPaneHooks(on: On): void {
 
   // A subagent or a Codex session is about to start. (The graph's writes come from a timer,
   // which a plugin's own hooks do not hear, and the agent.spawn hook is agents.ts's.)
-  on('tool.call', { tool: ['Agent', 'mcp__codex-swarm__start'] }, async ($, e, next) => {
+  on('tool.call', { tool: ['Agent', 'mcp__trafficctl__start'] }, async ($, e, next) => {
     await autoOpenPane($)
     return next(e)
   })

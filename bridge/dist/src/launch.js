@@ -37,4 +37,4 @@ while (Date.now() < deadline && exited === undefined) {
 if (exited === undefined && child.pid !== undefined)
     process.kill(child.pid, 'SIGKILL');
 const tail = readFileSync(logFile, 'utf8').trimEnd().split('\n').slice(-20).join('\n');
-stop(1, `the codex-swarm bridge did not start (${exited ?? 'no socket in 5 s'}). Last lines of ${logFile}:\n${tail}`);
+stop(1, `the trafficctl bridge did not start (${exited ?? 'no socket in 5 s'}). Last lines of ${logFile}:\n${tail}`);

@@ -1,12 +1,12 @@
 {
-  "name": "codex-swarm",
-  "version": "0.1.1",
-  "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph.",
+  "name": "trafficctl",
+  "version": "0.2.0",
+  "description": "A live view of your Claude Code swarm: every agent and what it is doing, as one graph beside the chat. Includes a Codex tunnel, so any Claude agent can hand coding to Codex sessions that show up in the same view.",
   "author": {
-    "name": "claudecode-codex-swarm contributors"
+    "name": "claude-trafficctl contributors"
   },
-  "homepage": "https://github.com/SuskeDevs/claudecode-codex-swarm",
-  "repository": "https://github.com/SuskeDevs/claudecode-codex-swarm",
+  "homepage": "https://github.com/SuskeDevs/claude-trafficctl",
+  "repository": "https://github.com/SuskeDevs/claude-trafficctl",
   "license": "MIT",
   "types": "./types/index.d.ts",
   "userConfig": {

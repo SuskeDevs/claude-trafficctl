@@ -1,7 +1,7 @@
 import type { AgentSpawnInput, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { USAGE } from './commands'
+import { ALIAS, COMMAND, USAGE } from './commands'
 import { callTool } from './fake-bridge'
 
 // The test hooks stand for the machine: a store, a pretend bridge that answers
@@ -9,19 +9,19 @@ import { callTool } from './fake-bridge'
 // manager's agent file. The plugin's own hooks make every call.
 
 const REPO = '/home/u/repo'
-const AGENT_FILE = '---\nname: workstream-manager\ndescription: Runs one workstream.\n# A comment.\nmodel: inherit\nskills:\n  - codex-swarm:codex-swarm\n' +
-  '  - codex-swarm:codex-brief\n---\n\nYou manage one workstream.\n'
+const AGENT_FILE = '---\nname: workstream-manager\ndescription: Runs one workstream.\n# A comment.\nmodel: inherit\nskills:\n  - trafficctl:codex\n' +
+  '  - trafficctl:codex-brief\n---\n\nYou manage one workstream.\n'
 const MODELS = [
   { id: 'model-a', model: 'model-a', hidden: false, efforts: ['low', 'high'], tiers: ['fast'] },
   { id: 'model-b', model: 'model-b', hidden: true, efforts: ['medium'], tiers: [] },
 ]
-const MANAGER = { name: 'workstream-manager', description: 'Runs one workstream.', prompt: 'You manage one workstream.', skills: ['codex-swarm:codex-swarm', 'codex-swarm:codex-brief'] }
+const MANAGER = { name: 'workstream-manager', description: 'Runs one workstream.', prompt: 'You manage one workstream.', skills: ['trafficctl:codex', 'trafficctl:codex-brief'] }
 const NOT_UP = "The bridge is not running, so it is checked against Codex's model list at the next start."
 
-async function boot($: Engine, on: On, w0: { up?: boolean; stored?: object } = {}) {
+async function boot($: Engine, on: On, w0: { up?: boolean; stored?: object; refuseAlias?: boolean } = {}) {
   const clock = mock.clock(on)
   const w = { up: w0.up ?? false, store: new Map<string, unknown>([['defaults', w0.stored]]), agents: [] as object[], spawns: [] as AgentSpawnInput[],
-    runs: [] as string[], fetches: [] as string[], sessions: [] as { session_id: string; state: string }[] }
+    runs: [] as string[], fetches: [] as string[], sessions: [] as { session_id: string; state: string }[], commands: [] as object[] }
   const ok = (r: object) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, ...r }) } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'feedc0ffee00-defaults' }))
@@ -31,10 +31,14 @@ async function boot($: Engine, on: On, w0: { up?: boolean; stored?: object } = {
   on('fs.read', (_, e) => ({ value: e.path.endsWith('/agents/workstream-manager.md') ? AGENT_FILE : '{ "version": "0.1.0" }' }))
   on('store.get', (_, e) => ({ value: w.store.get(e.key) }))
   on('store.set', (_, e) => (w.store.set(e.key, e.value), { value: undefined }))
-  on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('agent.register', (_, e) => (w.agents.push(e), { value: { agent: `codex-swarm:${e.name}` } }))
+  on('command.register', (_, e) => {
+    w.commands.push(e)
+    if (w0.refuseAlias === true && e.aliases !== undefined) throw new Error(`/${e.aliases[0]} is taken`)
+    return { value: { command: e.name } }
+  })
+  on('agent.register', (_, e) => (w.agents.push(e), { value: { agent: `trafficctl:${e.name}` } }))
   on('agent.spawn', (_, e) => (w.spawns.push(e), { model: 'm', agentId: 'a9' }))
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__codex-swarm__${e.name}` } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__trafficctl__${e.name}` } }))
   on('tool.offer', () => ({ isOffered: true }))
   on('ui.log', () => ({ value: undefined }))
   on('process.run', (_, e) => {
@@ -60,17 +64,17 @@ async function boot($: Engine, on: On, w0: { up?: boolean; stored?: object } = {
 }
 
 const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 } } as const
-const swarm = async ($: Engine, args: string) => (await $.command.run({ command: 'swarm', args, ...TYPED })).text
-const use = async ($: Engine, name: string, input: object = {}) => JSON.parse(String((await callTool($, { tool: `mcp__codex-swarm__${name}`, ...input })).result))
+const swarm = async ($: Engine, args: string, command: string = COMMAND) => (await $.command.run({ command, args, ...TYPED })).text
+const use = async ($: Engine, name: string, input: object = {}) => JSON.parse(String((await callTool($, { tool: `mcp__trafficctl__${name}`, ...input })).result))
 const bodies = (w: { fetches: string[] }, route: string) => w.fetches.filter((f) => f.startsWith(`${route} `)).map((f) => JSON.parse(f.slice(route.length + 1)))
 
-test('/swarm default sets, shows and resets each default, and launches no bridge to check them', async ($, on) => {
+test('/trafficctl default sets, shows and resets each default, and launches no bridge to check them', async ($, on) => {
   const w = await boot($, on)
 
   expect(await swarm($, 'default')).toBe("Codex: none saved, so Codex's own config applies.\nClaude subagents for swarm work: none saved, so Claude Code chooses.")
   expect(await swarm($, 'default codex model-a high fast')).toBe(`Saved the Codex default: model-a, effort high, tier fast. ${NOT_UP}`)
   expect(await swarm($, 'default claude opus xhigh'))
-    .toBe('Saved the Claude default for swarm subagents: opus, effort xhigh. The codex-swarm:workstream-manager agent type uses it from the next turn.')
+    .toBe('Saved the Claude default for swarm subagents: opus, effort xhigh. The trafficctl:workstream-manager agent type uses it from the next turn.')
   expect(await swarm($, 'default')).toBe("Codex: model-a, effort high, tier fast (checked against Codex's model list at the next start).\n" +
     'Claude subagents for swarm work: opus, effort xhigh.')
   expect(await swarm($, 'default reset codex')).toBe('Cleared the Codex default.')
@@ -128,7 +132,7 @@ test('a saved Codex default that does not fit is left out of start with a warnin
   const w = await boot($, on, { stored: { version: 1, codex: { model: 'model-x', effort: null, tier: null, checked: false }, claude: null } })
 
   expect((await use($, 'start', { task: 'one' })).warnings).toEqual(['The saved Codex default was left out: model-x is not a Codex model. Valid models: model-a. ' +
-    'The person can fix it with /swarm default codex.'])
+    'The person can fix it with /trafficctl default codex.'])
   expect(bodies(w, 'POST /sessions')).toEqual([{ owner: 'main', task: 'one', cwd: REPO, sandbox: 'workspace-write' }])
 })
 
@@ -152,4 +156,27 @@ test('with no Claude default saved, session start leaves the agent file as it is
 
   expect(w.agents).toEqual([])
   expect(await swarm($, 'default')).toContain('Claude subagents for swarm work: none saved')
+})
+
+test('/trafficctl is registered with /swarm as its alias', async ($, on) => {
+  const spec = { name: COMMAND, argumentHint: '[stop | default [codex|claude|reset] ...]', immediate: true }
+  expect((await boot($, on)).commands).toEqual([{ ...spec, aliases: [ALIAS], description: expect.stringContaining('Also /swarm') }])
+})
+
+test('when /swarm is taken, /trafficctl is still registered, alone, and /swarm is left to the command that holds it', async ($, on) => {
+  on('command.run', { command: ALIAS }, () => ({ text: 'the other /swarm' }))
+  const w = await boot($, on, { refuseAlias: true })
+
+  expect(w.commands.map((c) => [(c as { name: string }).name, (c as { aliases?: string[] }).aliases])).toEqual([[COMMAND, [ALIAS]], [COMMAND, undefined]])
+  expect(await swarm($, 'default')).toContain('Claude subagents for swarm work: none saved')
+  expect(await swarm($, 'default', ALIAS)).toBe('the other /swarm')
+})
+
+test('/swarm runs the same command as /trafficctl', async ($, on) => {
+  await boot($, on)
+
+  expect(await swarm($, 'default codex model-a high', ALIAS)).toBe(`Saved the Codex default: model-a, effort high. ${NOT_UP}`)
+  expect(await swarm($, 'default', ALIAS)).toBe(await swarm($, 'default'))
+  expect(await swarm($, 'default', ALIAS)).toContain('Codex: model-a, effort high')
+  expect(await swarm($, 'nonsense', ALIAS)).toBe(USAGE)
 })

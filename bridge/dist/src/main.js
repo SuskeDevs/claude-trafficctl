@@ -43,7 +43,7 @@ async function run() {
     const { values } = parseArgs({ options: { ...ARGS, version: { type: 'boolean' } } });
     const version = packageVersion();
     if (values.version === true)
-        return void process.stdout.write(`${JSON.stringify({ name: 'codex-swarm-bridge', version })}\n`);
+        return void process.stdout.write(`${JSON.stringify({ name: 'claude-trafficctl-bridge', version })}\n`);
     const { socket, session, 'state-dir': stateDir } = values;
     if (!socket || !session || !stateDir)
         throw new Error('usage: main.js --socket S --session ID --state-dir D');

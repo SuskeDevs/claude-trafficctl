@@ -209,7 +209,7 @@ export function createClient(options: ClientOptions) {
     // The handshake: initialize, then the initialized notification.
     async initialize(version: string): Promise<InitializeResponse> {
       const params: InitializeParams = {
-        clientInfo: { name: 'codex_swarm', title: 'cc-codex-swarm', version },
+        clientInfo: { name: 'codex_swarm', title: 'claude-trafficctl', version },
         capabilities: { experimentalApi: false, requestAttestation: false, optOutNotificationMethods: OPT_OUT_METHODS },
       }
       const response = await request<InitializeResponse>('initialize', params, 20_000)

@@ -50,7 +50,7 @@ const BLANK: Codex = { state: 'starting', reason: null, resetsAt: null, plan: nu
 async function run(): Promise<void> {
   const { values } = parseArgs({ options: { ...ARGS, version: { type: 'boolean' } } })
   const version = packageVersion()
-  if (values.version === true) return void process.stdout.write(`${JSON.stringify({ name: 'codex-swarm-bridge', version })}\n`)
+  if (values.version === true) return void process.stdout.write(`${JSON.stringify({ name: 'claude-trafficctl-bridge', version })}\n`)
   const { socket, session, 'state-dir': stateDir } = values
   if (!socket || !session || !stateDir) throw new Error('usage: main.js --socket S --session ID --state-dir D')
   for (const dir of [stateDir, dirname(socket)]) mkdirSync(dir, { recursive: true, mode: 0o700 })

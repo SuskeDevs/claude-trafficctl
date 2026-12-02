@@ -53,7 +53,7 @@ test('wait gives timeout after timeout_s, in slices of at most 20 s, with a stat
 test('wait ends at once with aborted when its call is abandoned, and polls no more', {
   plugins: [{
     name: 'interrupter', tier: 'prepend', register(on) {
-      on('tool.call', { tool: 'mcp__codex-swarm__wait' }, async ($, e, next) => {
+      on('tool.call', { tool: 'mcp__trafficctl__wait' }, async ($, e, next) => {
         void next(e).then((r) => $.ui.log(`wait said ${String(r.result)}`))
         await $.clock.sleep(5000)
         return { result: 'interrupted' }

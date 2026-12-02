@@ -43,7 +43,7 @@ export type WorktreeResult =
 export const WORKTREE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
 
 const WORKTREES = '.claude/worktrees/'
-const EXCLUDE_TEXT = `# Codex worktrees made by the codex-swarm plugin\n${WORKTREES}\n`
+const EXCLUDE_TEXT = `# Codex worktrees made by the trafficctl plugin\n${WORKTREES}\n`
 const KIB_PER_GB = 1024 * 1024
 /** A checkout of a large repository can take a while; ten minutes is the most `$.process.run` allows. */
 const ADD_TIMEOUT_MS = 10 * 60 * 1000

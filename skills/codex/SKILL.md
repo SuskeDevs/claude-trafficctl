@@ -1,11 +1,15 @@
 ---
-name: codex-swarm
-description: How to run Codex sessions with the codex-swarm tools (start, send, wait, answer, status, stop). Load it before you start a Codex session, answer a Codex approval or spawn a workstream manager. Covers when Codex is worth it, who drives it, defaults, the review and fix loop, approvals, worktrees, what Codex can see, and handing a whole session to Codex.
+name: codex
+description: trafficctl, also called swarm, runs Claude agents and Codex sessions together and shows them all in a live view. How to run Codex sessions with its tools (start, send, wait, answer, status, stop). Load it when the person says use trafficctl, use swarm or swarm this, or asks to run agents or Codex sessions with a live view; and before you start a Codex session, answer a Codex approval or spawn a workstream manager. Covers when Codex is worth it, who drives it, defaults, the review and fix loop, approvals, worktrees, what Codex can see, and handing a whole session to Codex.
 ---
 
-# Running Codex with codex-swarm
+# Running Codex through the trafficctl plugin
 
-Six tools let you run Codex sessions the way you run subagents: `start`, `send`, `wait`, `answer`, `status` and `stop`, listed as `mcp__codex-swarm__<name>`. Codex does the coding. You brief it, review its work and answer its approvals. Write every brief with the codex-brief skill.
+Six tools let you run Codex sessions the way you run subagents: `start`, `send`, `wait`, `answer`, `status` and `stop`, listed as `mcp__trafficctl__<name>`. Codex does the coding. You brief it, review its work and answer its approvals. Write every brief with the codex-brief skill.
+
+## When the person says "use trafficctl" or "use swarm"
+
+trafficctl is also called swarm; both words mean this plugin. Run the work as a swarm: plan it, split it into workstreams, and hand the coding to Codex as below, through a manager per workstream when there are several. Every Claude agent and Codex session shows in the Swarm pane, which `/trafficctl` (or `/swarm`) opens. If the Codex tools are missing, run the workstreams as ordinary Claude subagents instead and say so: the pane shows them too.
 
 ## When to use Codex
 
@@ -24,11 +28,11 @@ If a tool result says `unavailable` (signed out, or a usage limit reached), or t
 
 The person decides the shape. If they did not say, use the lighter one that fits and say which you chose.
 - **You drive it.** Call the tools from your own session. Right for one workstream, or when the work should stay in view.
-- **A manager per workstream.** Spawn the `codex-swarm:workstream-manager` agent type with the Agent tool and `isolation: "worktree"`. Pass `model` and `effort` only when the person named them; otherwise the saved default applies (see Defaults). Its prompt gives the workstream's goal, its end conditions, what the plan allows and what it rules out. Each manager runs its own Codex session in its own worktree and reports back. You orchestrate: wait for the reports, check them, report to the person.
+- **A manager per workstream.** Spawn the `trafficctl:workstream-manager` agent type with the Agent tool and `isolation: "worktree"`. Pass `model` and `effort` only when the person named them; otherwise the saved default applies (see Defaults). Its prompt gives the workstream's goal, its end conditions, what the plan allows and what it rules out. Each manager runs its own Codex session in its own worktree and reports back. You orchestrate: wait for the reports, check them, report to the person.
 
 ## Defaults
 
-Call `status` before your first `start`. Its `defaults` field carries what the person saved with `/swarm default`: `codex` and `claude`, each null when nothing is saved.
+Call `status` before your first `start`. Its `defaults` field carries what the person saved with `/trafficctl default`: `codex` and `claude`, each null when nothing is saved.
 - **Codex.** If the person named no model or effort, leave `model` and `effort` out of `start` and `send`: the tool fills in the saved default, then Codex's own config. With no saved default, choose the effort with the codex-brief skill.
 - **Claude subagents for swarm work.** The workstream-manager type already carries the saved Claude default. For any other subagent you start for swarm work, pass the saved Claude model and effort on the Agent call unless the person named others. Leave unrelated subagents alone.
 
@@ -48,7 +52,7 @@ Call `status` before your first `start`. Its `defaults` field carries what the p
 
 ## Approvals
 
-Codex asks only when it wants to leave its sandbox: network access, a write outside its folder, a change under `.git`. Commands inside the sandbox run without asking. `wait` returns at once with `reason: "approval"` or `"question"`, and an open approval also rides on the result of your next codex-swarm call. Requests from Codex's own subagents name the subagent in `from_subagent` and are yours to answer too.
+Codex asks only when it wants to leave its sandbox: network access, a write outside its folder, a change under `.git`. Commands inside the sandbox run without asking. `wait` returns at once with `reason: "approval"` or `"question"`, and an open approval also rides on the result of your next call to one of these tools. Requests from Codex's own subagents name the subagent in `from_subagent` and are yours to answer too.
 
 Decide from the plan you were given, and answer promptly: Codex is blocked meanwhile, and once the approval wait runs out (2 minutes by default) the person is asked instead.
 - `approve` only what the plan covers, and name the part of the plan in the reason.
@@ -65,7 +69,7 @@ Never approve on your own a destructive action (deleting data, a force push, rew
 ## While your sessions run
 
 - Never end your turn while one of your Codex sessions is running or waiting on you. Call `wait` instead. If your run ends, your sessions pass to your parent, which then has to pick them up.
-- Esc does not stop Codex. `stop` does, and so does `/swarm stop` typed by the person.
+- Esc does not stop Codex. `stop` does, and so does `/trafficctl stop` typed by the person.
 - Stop every session you no longer need. A `limit` error means too many sessions are running: wait for one to finish, or stop one.
 - No commits. Codex must not commit or push. `.git` is read-only in its sandbox, so a commit shows up as an approval: deny it. Do not commit yourself unless the person asked, since commits are their call. Report the folder and branch so they can.
 

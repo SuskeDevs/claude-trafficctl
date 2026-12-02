@@ -37,7 +37,7 @@ test('the handshake sends clientInfo and the delta opt-outs, then initialized; c
   assert.deepEqual(info, { userAgent: 'fake/0.0.0', codexHome: '/fake/codex-home', platformFamily: 'unix', platformOs: 'linux' })
   const { messages } = await client.request<{ messages: { params?: InitializeParams }[] }>('fake/received')
   const [init, initialized] = messages
-  assert.deepEqual(init?.params?.clientInfo, { name: 'codex_swarm', title: 'cc-codex-swarm', version: '1.2.3' })
+  assert.deepEqual(init?.params?.clientInfo, { name: 'codex_swarm', title: 'claude-trafficctl', version: '1.2.3' })
   const { experimentalApi, optOutNotificationMethods } = init?.params?.capabilities ?? {}
   assert.equal(experimentalApi, false)
   assert.ok(optOutNotificationMethods?.includes('item/agentMessage/delta'))

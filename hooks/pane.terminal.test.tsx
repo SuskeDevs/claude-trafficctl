@@ -1,13 +1,14 @@
 import type { AgentInfo, On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { ALIAS, COMMAND } from './commands'
 import { bootBridge, CORE, posts } from './fake-bridge'
 
 const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
 const mount = ($: Engine, props: object = {}) =>
-  $.ui.mount({ plugin: 'codex-swarm', surface: 'terminal', component: 'Pane', requestId: 'swarm', props: { ...PANE, ...props } as typeof PANE })
+  $.ui.mount({ plugin: 'trafficctl', surface: 'terminal', component: 'Pane', requestId: 'swarm', props: { ...PANE, ...props } as typeof PANE })
 const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
-const swarm = async ($: Engine, args: string) => (await $.command.run({ command: 'swarm', args, ...TYPED })).text
+const swarm = async ($: Engine, args: string, command: string = COMMAND) => (await $.command.run({ command, args, ...TYPED })).text
 const APPROVAL = {
   approval_id: 'ap-1', session_id: 'cx-1', owner: 'main', from_subagent: null, kind: 'command', command: 'npm test', cwd: '/home/u/repo', reason: null,
   files: [], questions: [], decisions: [], age_s: 3,
@@ -120,7 +121,7 @@ test('View transcript takes the agent\'s id in the agent list, toasts why when t
   await ui.unmount()
 })
 
-test('the pane opens by itself once, as the first agent starts; /swarm opens it with focus', async ($, on) => {
+test('the pane opens by itself once, as the first agent starts; /trafficctl opens it with focus', async ($, on) => {
   on('tool.call', { tool: 'Agent' }, () => ({ result: 'done' }))
   const { opens } = await swarmOf($, on)
   expect(opens).toHaveLength(0)
@@ -131,19 +132,22 @@ test('the pane opens by itself once, as the first agent starts; /swarm opens it 
   // Typed in a terminal 160 columns wide, the dock asks for room for the widest boxes.
   expect(await swarm($, '')).toBe('Opened the Swarm pane.')
   expect(opens[1]).toMatchObject({ id: 'swarm', focus: true, columns: 96 })
+  // /swarm, the alias, does the same.
+  expect(await swarm($, '', ALIAS)).toBe('Opened the Swarm pane.')
+  expect(opens[2]).toMatchObject({ id: 'swarm', focus: true, columns: 96 })
 })
 
 test('opened unasked on a terminal 160 columns or wider, the dock asks for 96 columns', async ($, on) => {
   on('tool.call', { tool: 'Agent' }, () => ({ result: 'done' }))
   const { opens } = await swarmOf($, on)
   const band = { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 4, bodyColumns: 195, scroll: { offset: 0, bodyRows: 4 }, view: {} }
-  const ui = await $.ui.mount({ plugin: 'codex-swarm', surface: 'terminal', component: 'AbovePrompt', props: band, viewport: { columns: 200, rows: 50, isFullscreen: true } })
+  const ui = await $.ui.mount({ plugin: 'trafficctl', surface: 'terminal', component: 'AbovePrompt', props: band, viewport: { columns: 200, rows: 50, isFullscreen: true } })
   await $.tool.call({ tool: 'Agent', description: 'one', prompt: 'p', subagent_type: 'general-purpose' })
   expect(opens.map((o) => o.columns)).toEqual([96])
   await ui.unmount()
 })
 
-test('/swarm stop interrupts the running Codex sessions only, as main', async ($, on) => {
+test('/trafficctl stop interrupts the running Codex sessions only, as main', async ($, on) => {
   const { b } = await swarmOf($, on)
   b.routes['GET /status'] = () => ({
     sessions: [{ session_id: 'cx-1', state: 'running' }, { session_id: 'cx-2', state: 'completed' }, { session_id: 'cx-3', state: 'needs_approval' }],
@@ -153,4 +157,5 @@ test('/swarm stop interrupts the running Codex sessions only, as main', async ($
   expect([posts(b, '/sessions/cx-1/stop'), posts(b, '/sessions/cx-2/stop'), posts(b, '/sessions/cx-3/stop')]).toEqual([[stop], [], [stop]])
   b.routes['GET /status'] = () => ({ sessions: [{ session_id: 'cx-2', state: 'completed' }] })
   expect(await swarm($, 'stop')).toBe('No Codex session is running.')
+  expect(await swarm($, 'stop', ALIAS)).toBe('No Codex session is running.')
 })

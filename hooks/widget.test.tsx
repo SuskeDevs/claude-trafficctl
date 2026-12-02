@@ -36,7 +36,7 @@ test('the glance: counts, at most four running nodes with what needs the person 
 })
 
 const WIDGET = {
-  plugin: 'codex-swarm', component: 'Pane', requestId: 'glance-test',
+  plugin: 'trafficctl', component: 'Pane', requestId: 'glance-test',
   props: { title: 'Swarm', isFocused: false, bodyColumns: 36, placement: 'widget', anchoredEdges: ['bottom', 'right'], scroll: { offset: 0, bodyRows: 8 }, view: {} },
 } as const
 

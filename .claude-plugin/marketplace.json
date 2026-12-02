@@ -1,14 +1,14 @@
 {
-  "name": "claudecode-codex-swarm",
+  "name": "claude-trafficctl",
   "owner": {
-    "name": "claudecode-codex-swarm contributors"
+    "name": "claude-trafficctl contributors"
   },
-  "description": "Marketplace for the codex-swarm Claude Code plugin.",
+  "description": "A live view of your Claude Code swarm: every agent and what it is doing, as one graph beside the chat. Includes a Codex tunnel, so any Claude agent can hand coding to Codex sessions that show up in the same view.",
   "plugins": [
     {
-      "name": "codex-swarm",
+      "name": "trafficctl",
       "source": "./",
-      "description": "Lets every Claude agent run Codex sessions the way it runs subagents, shown as one live graph."
+      "description": "A live view of your Claude Code swarm: every agent and what it is doing, as one graph beside the chat. Includes a Codex tunnel, so any Claude agent can hand coding to Codex sessions that show up in the same view."
     }
   ]
 }

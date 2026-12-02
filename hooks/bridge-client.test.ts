@@ -9,11 +9,11 @@ import { VERSION_TOAST } from './bridge-client'
 // lets these hooks answer them.
 
 const SESSION = '0123456789abcdef-test'
-const SOCKET = '/run/user/1001/codex-swarm/0123456789ab.sock'
-const STATE_DIR = '/home/u/.local/state/codex-swarm/0123456789abcdef-test'
+const SOCKET = '/run/user/1001/claude-trafficctl/0123456789ab.sock'
+const STATE_DIR = '/home/u/.local/state/claude-trafficctl/0123456789abcdef-test'
 const START = { cwd: '/home/u/repo', surface: 'terminal', isInteractive: true } as const
 const END = { reason: 'prompt_input_exit', sessionId: SESSION, resume: { id: SESSION } } as const
-const LAUNCH_FAILED = 'the codex-swarm bridge did not start (code 1). Last lines of bridge.log:\nError: app-server would not start'
+const LAUNCH_FAILED = 'the trafficctl bridge did not start (code 1). Last lines of bridge.log:\nError: app-server would not start'
 
 type Held = { path: string; answer: (reply: object) => void; fail: () => void }
 
@@ -38,7 +38,7 @@ function machine(on: On, clock: MockClock) {
     if (e.key === 'availability') w.availability.push(value)
     return next(e)
   })
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__codex-swarm__${e.name}` } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__trafficctl__${e.name}` } }))
   on('process.run', async (_, e) => {
     if (e.argv[0] === 'codex') return { value: out('codex-cli 0.172.0\n') } // session.start's check
     w.runs.push({ argv: e.argv.join(' '), timeoutMs: e.init?.timeoutMs })
@@ -65,7 +65,7 @@ function machine(on: On, clock: MockClock) {
 
 // A first tool call: status reaches the bridge, launching it when none answers, and follows its events.
 async function status($: Engine, w: { logs: string[] }): Promise<void> {
-  w.logs.push(String((await $.tool.call({ tool: 'mcp__codex-swarm__status' })).result))
+  w.logs.push(String((await $.tool.call({ tool: 'mcp__trafficctl__status' })).result))
 }
 
 test('the first call launches the bridge once and follows its events', async ($, on) => {
@@ -142,7 +142,7 @@ test('a bridge of another version shows the toast once and is kept', async ($, o
 
   expect(w.fetches.filter((f) => f === 'GET /health').length).toBe(5)
   expect(w.toasts).toEqual([VERSION_TOAST])
-  expect(VERSION_TOAST).toBe("codex-swarm was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one.")
+  expect(VERSION_TOAST).toBe("The trafficctl plugin was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one.")
   expect(w.runs.length).toBe(1)
 })
 

@@ -17,14 +17,14 @@ export type OnEvents = (events: BridgeEvent[]) => unknown
 const LAUNCH_TIMEOUT_MS = 10_000
 const POLL_SECONDS = 25
 const MAX_BACKOFF_MS = 30_000
-export const VERSION_TOAST = "codex-swarm was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one."
+export const VERSION_TOAST = "The trafficctl plugin was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one."
 
 const UNKNOWN: Availability = { state: 'unknown', reason: null, retryAfter: null }
-const generation = atom({ plugin: 'codex-swarm', key: 'generation' } as const, 0)
-const bridge = atom({ plugin: 'codex-swarm', key: 'bridge' } as const, null, { shape: 'bridge-1' })
-const cursor = atom({ plugin: 'codex-swarm', key: 'events' } as const, { pid: 0, seq: 0 }, { shape: 'events-1' })
-const availability = atom({ plugin: 'codex-swarm', key: 'availability' } as const, UNKNOWN, { shape: 'availability-1' })
-const WARNED = { plugin: 'codex-swarm', key: 'versionWarnedPid' } as const
+const generation = atom({ plugin: 'trafficctl', key: 'generation' } as const, 0)
+const bridge = atom({ plugin: 'trafficctl', key: 'bridge' } as const, null, { shape: 'bridge-1' })
+const cursor = atom({ plugin: 'trafficctl', key: 'events' } as const, { pid: 0, seq: 0 }, { shape: 'events-1' })
+const availability = atom({ plugin: 'trafficctl', key: 'availability' } as const, UNKNOWN, { shape: 'availability-1' })
+const WARNED = { plugin: 'trafficctl', key: 'versionWarnedPid' } as const
 
 const failed = (message: string): BridgeFailed => ({ ok: false, error: 'bridge_failed', message })
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -39,8 +39,8 @@ async function place($: EngineInterface): Promise<Place> {
   if (stateHome === undefined) throw new Error('neither XDG_STATE_HOME nor HOME is set, so the bridge has no state folder')
   const runtime = await $.env.get('XDG_RUNTIME_DIR')
   const temp = (await $.env.get('TMPDIR')) || '/tmp'
-  const dir = runtime ? `${runtime}/codex-swarm` : `${temp}/codex-swarm-${(await $.process.run(['id', '-u'])).stdout.trim()}`
-  return { sessionId, socketPath: `${dir}/${sessionId.slice(0, 12)}.sock`, stateDir: `${stateHome}/codex-swarm/${sessionId}` }
+  const dir = runtime ? `${runtime}/claude-trafficctl` : `${temp}/claude-trafficctl-${(await $.process.run(['id', '-u'])).stdout.trim()}`
+  return { sessionId, socketPath: `${dir}/${sessionId.slice(0, 12)}.sock`, stateDir: `${stateHome}/claude-trafficctl/${sessionId}` }
 }
 
 /** One request over the socket. Rejects when nothing, or something other than a bridge, answers there. */
