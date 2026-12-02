@@ -39,6 +39,9 @@ const OPEN = { id: PANE, title: 'Swarm', rows: 14 } as const
 const WIDE_TERMINAL = 160
 const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
 const RASTER_FROM = 44
+/** From this pane width the desktop puts the picked node's details beside the tree, in a column this wide, instead of below it. */
+const SIDE_BY_SIDE = 100
+const TREE_COLUMNS = 46
 const selected = atom({ plugin: 'trafficctl', key: 'selected' } as const, 'main')
 const autoOpened = atom({ plugin: 'trafficctl', key: 'paneAutoOpened' } as const, false)
 const transcriptOf = atom({ plugin: 'trafficctl', key: 'transcript' } as const, '')
@@ -210,6 +213,10 @@ export function addPaneHooks(on: On): void {
     const tree = textTree(g.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
     let drawing = tree
     let rowIcons: { Svg: ElementConstructor<SvgProps>; sources: Icons } | undefined
+    const rows = treeRows(g.nodes)
+    const hotkeys = new Map(rows.slice(0, HOTKEYS.length).map(({ node: n }, i) => [n.id, HOTKEYS[i]!]))
+    const isDesktop = e.surface === 'desktop' && e.props.placement !== 'widget'
+    const beside = isDesktop && e.props.bodyColumns >= SIDE_BY_SIDE
     if (e.surface === 'terminal') {
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
       if (e.props.bodyColumns >= RASTER_FROM) {
@@ -224,8 +231,9 @@ export function addPaneHooks(on: On): void {
       if (got !== undefined) rowIcons = { Svg, sources: got.rows }
       if (e.props.placement === 'widget') return widgetGlance(g, elements, got?.rows)
       if (e.surface === 'desktop') {
-        // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame.
-        drawing = [swarmCards(g, node?.id, elements, got?.rows)]
+        // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame. They are the picker here.
+        const layout = { columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id) }
+        drawing = [swarmCards(g, node?.id, elements, layout, got?.rows)]
       } else {
         // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
         // tokens, activity or Elapsed hands the surface an Svg equal to the last (SvgProps takes no key).
@@ -235,7 +243,7 @@ export function addPaneHooks(on: On): void {
       }
     }
 
-    const list = treeRows(g.nodes).map(({ node: n, depth }, i) => {
+    const list = isDesktop ? [] : rows.map(({ node: n, depth }, i) => {
       const run = runOf(n.model, n.effort)
       const icon = rowIcons?.sources[kindClass(n.kind)] ?? ''
       const mark = icon === '' ? ['  '.repeat(depth), <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>, ' '] : []
@@ -282,11 +290,22 @@ export function addPaneHooks(on: On): void {
       <Text dimColor>Read-only: agents take instructions from the agent above them, not from this pane.</Text>,
       ...shown,
     ]
+    if (beside) {
+      return (
+        <Box flexDirection="column">
+          {header}
+          <Box flexDirection="row" marginTop={1} gap={2}>
+            <Box key="tree" flexDirection="column" width={TREE_COLUMNS} flexShrink={0}>{drawing}</Box>
+            <Box key="details" flexDirection="column" flexGrow={1} flexShrink={1}>{detail}</Box>
+          </Box>
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column">
         {header}
         <Box flexDirection="column" marginTop={1}>{drawing}</Box>
-        <Box flexDirection="column" marginTop={1}>{list}</Box>
+        {list.length === 0 ? [] : [<Box flexDirection="column" marginTop={1}>{list}</Box>]}
         <Box flexDirection="column" marginTop={1}>{detail}</Box>
       </Box>
     )

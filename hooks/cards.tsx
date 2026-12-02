@@ -1,26 +1,46 @@
-// The desktop app's drawing of the swarm graph (plan 11.3, finding 9): a native
-// card per node, Box and Text in the app's own font and theme keys, so labels
-// wrap at the pane's width instead of shrinking with a picture. A card's first
-// row holds the kind's icon, its short label (boxLabel) and a status glyph; its
-// second, the status in words, the model and effort, and any approval waiting.
-// Children sit under their parent, indented behind a dim bar on the left. The
+// The desktop app's drawing of the swarm graph (plan 11.3, findings 9 and 19): a
+// native card per node, Box and Text in the app's own font and theme keys, so
+// labels wrap instead of shrinking with a picture. A card's first row holds the
+// kind's icon, its short label (boxLabel) and a status glyph; its second, the
+// status in words, the model and effort, and any approval waiting. The label and
+// the status line are plain Buttons that pick the node, as the list rows do on
+// the other surfaces, and the card lights its outline under the pointer.
+// Children hang under their parent from thin lines, as in a file tree: a rail
+// down the children and a branch to each card's title line, the last child's
+// rail ending at its branch. Box has no border on one side alone, so each line is
+// a Box a fraction of a cell thick, filled with a quiet colour and stretched by
+// flex. Cards keep a set width, narrower and less indented in a narrow pane. The
 // icons are 16 pixel Svg images whose sources are built once per kind, and the
 // cards carry no tokens, activity or clock, so a redraw for those hands the
 // surface the same tree. A surface module (Client) cannot draw an Svg, so the
 // pane's hook draws these cards itself. No `$` here: the hook hands in the
-// graph and its elements.
+// graph, its elements and what a press does.
 
-import type { BoxProps, ElementConstructor, RenderElement, SvgProps, TextProps, ThemeKey } from 'claude-code'
+import type { BoxProps, ButtonProps, ElementConstructor, RenderElement, SvgProps, TextProps, ThemeKey } from 'claude-code'
 import type { Graph, GraphNode } from '../types'
 import { kindClass } from './draw-svg'
 import type { Icons } from './draw-svg'
 import { KIND_LABEL, STATUS_LABEL, boxLabel, glyphOf, kindGlyph, secondLine, treeRows } from './draw-text'
 import { isFinished } from './graph'
 
-export type CardElements = { Box: ElementConstructor<BoxProps>; Text: ElementConstructor<TextProps>; Svg: ElementConstructor<SvgProps> }
+export type CardElements = {
+  Box: ElementConstructor<BoxProps>; Text: ElementConstructor<TextProps>; Svg: ElementConstructor<SvgProps>; Button: ElementConstructor<ButtonProps>
+}
+/** What the cards need of the pane: its width in cells, what picking a node does, and each node's hotkey. */
+export type CardLayout = { columns: number; pick: (id: string) => unknown; hotkey?: (id: string) => string | undefined }
 
-/** The longest label a card shows; the list and the detail have the full one. */
+/** The longest label a card shows; the detail has the full one. */
 export const CARD_LABEL_MOST = 60
+/** A card's width in cells, at most and at least. */
+const CARD_MOST = 36
+const CARD_LEAST = 16
+/** A line's thickness: across a rail, in cells, and down a branch, in rows; about a pixel where the surface draws part of a cell. */
+const RAIL_WIDTH = 0.125
+const BRANCH_HEIGHT = 0.05
+/** The space above each child's card, and the rows from there to the middle of its title line, where the branch meets it. */
+const CHILD_GAP = 0.5
+const BRANCH_AT = 1
+const LINE: ThemeKey = 'inactive'
 
 type Branch = { node: GraphNode; kids: Branch[] }
 
@@ -52,46 +72,77 @@ export function branches(nodes: readonly GraphNode[]): Branch[] {
   return roots
 }
 
-function card(n: GraphNode, selected: boolean, { Box, Text, Svg }: CardElements, icons: Icons | undefined): RenderElement {
+type Drawn = { selectedId: string | undefined; elements: CardElements; icons: Icons | undefined; layout: CardLayout; step: number }
+
+/** A card `width` cells wide: its label and its status line are each a plain Button that picks the node, under the node's key and `<key>:status`. */
+function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, Svg, Button }, icons, layout }: Drawn): RenderElement {
   const icon = icons?.[kindClass(n.kind)] ?? ''
-  const ended = isFinished(n.status)
+  const [ended, selected] = [isFinished(n.status), n.id === selectedId]
   const meta = secondLine(n)
   const open = n.approvals > 0 ? `${n.approvals} approval${n.approvals === 1 ? '' : 's'} waiting` : ''
+  const hotkey = layout.hotkey?.(n.id)
+  const pick = () => layout.pick(n.id)
   return (
     <Box
-      key={`card:${n.id}`} flexDirection="column" paddingX={1} borderColor={outline(n)} borderDimColor={ended && !selected}
-      borderStyle={selected ? 'double' : n.kind === 'codex-sub' ? 'dashed' : 'round'}
+      key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={outline(n)} borderDimColor={ended && !selected}
+      borderStyle={selected ? 'double' : n.kind === 'codex-sub' ? 'dashed' : 'round'} hover={{ borderColor: 'text', borderDimColor: false }}
     >
       <Box flexDirection="row" alignItems="flex-start" gap={1}>
         {icon === '' ? <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text> : <Svg source={icon} alt={KIND_LABEL[n.kind]} width={16} height={16} />}
-        <Box flexGrow={1} flexShrink={1}><Text bold wrap="wrap" dimColor={ended}>{boxLabel(n, CARD_LABEL_MOST)}</Text></Box>
+        <Box flexGrow={1} flexShrink={1}>
+          <Button key={n.id} plain {...(hotkey === undefined ? {} : { hotkey })} onPress={pick}><Text bold wrap="wrap" dimColor={ended}>{boxLabel(n, CARD_LABEL_MOST)}</Text></Button>
+        </Box>
         <Text color={statusKey(n)}>{glyphOf(n)}</Text>
       </Box>
-      <Text wrap="wrap">
+      <Button key={`${n.id}:status`} plain onPress={pick}>
         <Text color={statusKey(n)}>{STATUS_LABEL[n.status]}</Text>
         {meta === '' ? '' : <Text dimColor>{` · ${meta}`}</Text>}
         {open === '' ? '' : <Text color="warning">{` · ${open}`}</Text>}
-      </Text>
+      </Button>
     </Box>
   )
 }
 
-function tree(b: Branch, selectedId: string | undefined, elements: CardElements, icons: Icons | undefined): RenderElement {
-  const { Box } = elements
-  const top = card(b.node, b.node.id === selectedId, elements, icons)
-  if (b.kids.length === 0) return top
+/**
+ * One child's place under its parent: the lines on its left, `step` cells wide (a rail
+ * to its title line, the branch across to its card, and on the rail to the next child
+ * unless it is the last), and its own card and children on their right.
+ */
+function child(kid: Branch, last: boolean, depth: number, d: Drawn): RenderElement {
+  const { Box } = d.elements
+  const id = kid.node.id
   return (
-    <Box flexDirection="column" gap="xs">
-      {top}
-      <Box flexDirection="column" gap="xs" marginLeft={1} paddingLeft={1} borderStyle="quote" borderColor="inactive" borderDimColor>
-        {b.kids.map((kid) => tree(kid, selectedId, elements, icons))}
+    <Box flexDirection="row">
+      <Box flexDirection="column" width={d.step} flexShrink={0}>
+        <Box key={`rail:${id}`} width={RAIL_WIDTH} height={CHILD_GAP + BRANCH_AT} backgroundColor={LINE} />
+        <Box key={`branch:${id}`} height={BRANCH_HEIGHT} backgroundColor={LINE} />
+        {last ? [] : [<Box key={`on:${id}`} width={RAIL_WIDTH} flexGrow={1} backgroundColor={LINE} />]}
       </Box>
+      <Box flexDirection="column" paddingTop={CHILD_GAP}>{tree(kid, depth, d)}</Box>
     </Box>
   )
 }
 
-/** The cards for the graph, the selected one with a double outline; `icons`, each kind's 16 pixel Svg (iconSvg), else the ✻ and ✾ glyphs. */
-export function swarmCards(g: Graph, selectedId: string | undefined, elements: CardElements, icons?: Icons): RenderElement {
+function tree(b: Branch, depth: number, d: Drawn): RenderElement {
+  const { Box } = d.elements
+  const width = Math.max(CARD_LEAST, Math.min(CARD_MOST, d.layout.columns - (depth * (d.step + 1))))
+  const top = card(b.node, width, d)
+  if (b.kids.length === 0) return top
+  // The rail hangs from under the parent's icon, a cell in from its edge.
+  return (
+    <Box flexDirection="column">
+      {top}
+      <Box flexDirection="column" marginLeft={1}>{b.kids.map((kid, i) => child(kid, i === b.kids.length - 1, depth + 1, d))}</Box>
+    </Box>
+  )
+}
+
+/**
+ * The cards for the graph, the selected one with a double outline; `icons`, each kind's 16 pixel Svg (iconSvg), else the ✻ and ✾ glyphs.
+ * Each level steps in 4 cells, or 2 in a pane under 60 columns, so a deep tree still fits.
+ */
+export function swarmCards(g: Graph, selectedId: string | undefined, elements: CardElements, layout: CardLayout, icons?: Icons): RenderElement {
   const { Box } = elements
-  return <Box flexDirection="column" gap="xs">{branches(g.nodes).map((b) => tree(b, selectedId, elements, icons))}</Box>
+  const d: Drawn = { selectedId, elements, icons, layout, step: layout.columns >= 60 ? 4 : 2 }
+  return <Box flexDirection="column" gap="xs">{branches(g.nodes).map((b) => tree(b, 0, d))}</Box>
 }

@@ -5,7 +5,7 @@ import { bootBridge, CORE } from './fake-bridge'
 
 const PANE = { title: 'Swarm', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
 const WIDGET = { ...PANE, bodyColumns: 36, placement: 'widget', anchoredEdges: ['bottom', 'right'], scroll: { offset: 0, bodyRows: 8 } } as const
-type Surface = 'desktop' | 'vscode' | 'mobile'
+type Surface = 'desktop' | 'vscode' | 'mobile' | 'terminal'
 const mount = ($: Engine, surface: Surface, props: object = PANE) =>
   $.ui.mount({ plugin: 'trafficctl', surface, component: 'Pane', requestId: 'swarm', props: props as typeof PANE })
 const source = async (ui: { find: (q: { type: 'Svg' }) => Promise<{ props: { source?: unknown } } | undefined> }) => String((await ui.find({ type: 'Svg' }))?.props.source)
@@ -28,7 +28,9 @@ async function swarm($: Engine, on: On) {
 }
 
 type Found = { type: string; key: string | undefined; props: Record<string, unknown>; text: string; children: unknown[] }
-const kids = (b: Found) => b.children.filter((c): c is Found => typeof c === 'object' && c !== null)
+const kids = (b: Found) => (b.children ?? []).filter((c): c is Found => typeof c === 'object' && c !== null)
+/** A child as its parent holds it: its key is in its props, and a Box's hover comes with it. */
+const keyed = (b: Found, key: string) => kids(b).some((k) => k.props?.key === key)
 /** An element's shown text: its strings and its children's, in order. */
 const textOf = (el: unknown): string =>
   typeof el === 'string' ? el : typeof el === 'object' && el !== null ? ((el as Found).children ?? []).map(textOf).join('') : ''
@@ -41,10 +43,11 @@ async function cards(ui: { findAll: (q: { type: 'Box' }) => Promise<Found[]> }) 
     return [b.key, b.props.borderStyle, b.props.borderColor, icon.props.alt, textOf(label), textOf(second)]
   })
 }
+// A Button's press handle is new on each drawing, as the list rows' always were; what is drawn is the rest.
 const drawn = async (ui: { findAll: (q: { type: 'Box' }) => Promise<Found[]> }) =>
-  JSON.stringify((await ui.findAll({ type: 'Box' })).filter((b) => b.key?.startsWith('card:')))
+  JSON.stringify((await ui.findAll({ type: 'Box' })).filter((b) => b.key?.startsWith('card:')), (key, value: unknown) => (key === 'press' ? undefined : value))
 
-test('desktop draws native cards, children indented behind a bar under their parent; no Svg drawing', async ($, on) => {
+test('desktop draws native cards joined by tree lines, each card a press target; no Svg drawing and no list', async ($, on) => {
   await swarm($, on)
   const ui = await mount($, 'desktop')
   expect((await ui.findAll({ type: 'Svg' })).filter((s) => String(s.props.alt).startsWith('Swarm graph'))).toEqual([])
@@ -54,19 +57,48 @@ test('desktop draws native cards, children indented behind a bar under their par
     ['card:c:t-root', 'round', 'warning', 'Codex session', 'auth-refactor', 'working · GPT X Low · 1 approval waiting'],
     ['card:c:t-sub', 'dashed', 'suggestion', 'Codex subagent', 'mapper', 'queued · GPT X'],
   ])
-  // Each icon is the kind's 16 pixel Svg image, the same source as the list row's; the label is bold and wraps.
+  // Each icon is the kind's 16 pixel Svg image; the label is bold and wraps; a card keeps a set width and lights under the pointer.
   const icons = (await ui.findAll({ type: 'Svg' })).filter((s) => s.props.width === 16)
-  expect(icons.slice(0, 4).map((i) => [/class="ic ic-(\w+)"/.exec(String(i.props.source))?.[1], i.props.isInteractive])).toEqual([['main', undefined], ['claude', undefined], ['codex', undefined], ['codex', undefined]])
-  expect(icons[0]?.props.source).toBe(icons[4]?.props.source)
+  expect(icons.map((i) => [/class="ic ic-(\w+)"/.exec(String(i.props.source))?.[1], i.props.isInteractive])).toEqual([['main', undefined], ['claude', undefined], ['codex', undefined], ['codex', undefined]])
   expect((await ui.find({ type: 'Text', text: 'auth manager' }))?.props).toMatchObject({ bold: true, wrap: 'wrap' })
-  // main's children sit in one Box with a bar on its left; the Codex subagent one level further in.
-  const bars = (await ui.findAll({ type: 'Box' })).filter((b) => b.props.borderStyle === 'quote')
-  const keyOf = (k: Found) => k.props.key ?? kids(k)[0]?.props.key
-  expect(bars.map((b) => kids(b).map(keyOf))).toEqual([['card:a:a1', 'card:c:t-root'], ['card:c:t-sub']])
-  // Picking a node in the list moves the double outline.
+  const main = kids((await ui.findAll({ type: 'Box' })).find((b) => keyed(b, 'card:main'))!).find((k) => k.props.key === 'card:main') as Found & { hover?: unknown }
+  expect([main.props.width, main.hover]).toEqual([36, { borderColor: 'text', borderDimColor: false }])
+  // No boxes nest the children and no list rows: thin lines join them, a rail and a branch per child, the last child's rail ending at its branch.
+  const boxes = await ui.findAll({ type: 'Box' })
+  expect(boxes.filter((b) => b.props.borderStyle === 'quote' || (b.props.flexDirection === 'row' && b.props.alignItems === 'center'))).toEqual([])
+  const lines = boxes.filter((b) => /^(rail|branch|on):/.test(b.key ?? ''))
+  expect(lines.map((b) => b.key)).toEqual(['rail:a:a1', 'branch:a:a1', 'on:a:a1', 'rail:c:t-root', 'branch:c:t-root', 'rail:c:t-sub', 'branch:c:t-sub'])
+  expect(lines.every((b) => b.props.backgroundColor === 'inactive')).toBe(true)
+  expect(lines.slice(0, 3).map((b) => [b.props.width, b.props.height, b.props.flexGrow])).toEqual([[0.125, 1.5, undefined], [undefined, 0.05, undefined], [0.125, undefined, 1]])
+  // Each child sits beside its lines: the column holding them steps in 4 cells, and the card's own column follows it.
+  const step = boxes.find((b) => keyed(b, 'rail:c:t-sub'))
+  expect(step?.props.width).toBe(4)
+  // Pressing a card's title or its status line picks the node, as a list row did: the double outline moves and the details follow.
   await ui.press({ key: 'c:t-sub' })
   expect((await cards(ui)).map((c) => c[1])).toEqual(['round', 'round', 'round', 'double'])
+  await ui.press({ key: 'a:a1:status' })
+  expect([(await cards(ui)).map((c) => c[1]), (await ui.find({ type: 'Text', text: /Claude subagent ·/ }))?.text]).toEqual([['round', 'double', 'round', 'dashed'], 'auth manager · Claude subagent · working'])
+  expect((await ui.findAll({ type: 'Button' })).filter((b) => /^(main|a:a1|c:t-root|c:t-sub)$/.test(b.key ?? '')).map((b) => b.props.hotkey)).toEqual(['1', '2', '3', '4'])
   await ui.unmount()
+})
+
+test('a pane of 100 columns or more puts the details beside the tree; a narrower one below it; the terminal keeps its list', async ($, on) => {
+  await swarm($, on)
+  const wide = await mount($, 'desktop', { ...PANE, bodyColumns: 120 })
+  await wide.press({ key: 'a:a1' })
+  const row = (await wide.findAll({ type: 'Box' })).find((b) => keyed(b, 'tree'))
+  expect([row?.props.flexDirection, kids(row!).map((k) => [k.props.key, k.props.width])]).toEqual(['row', [['tree', 46], ['details', undefined]]])
+  expect(textOf(kids(row!)[1])).toMatch(/^auth manager · Claude subagent · working/)
+  await wide.unmount()
+  const narrow = await mount($, 'desktop', { ...PANE, bodyColumns: 50 })
+  expect([await narrow.find({ type: 'Box', key: 'tree' }), (await narrow.find({ type: 'Box', key: 'card:c:t-sub' }))?.props.width]).toEqual([undefined, 36])
+  // Under 60 columns a level steps in 2 cells.
+  expect((await narrow.findAll({ type: 'Box' })).find((b) => keyed(b, 'rail:c:t-sub'))?.props.width).toBe(2)
+  await narrow.unmount()
+  const terminal = await mount($ as Engine, 'terminal' as Surface, PANE)
+  expect([(await terminal.findAll({ type: 'Button' })).map((b) => b.key).slice(0, 4), await terminal.find({ type: 'Box', key: 'card:main' })])
+    .toEqual([['main', 'a:a1', 'c:t-root', 'c:t-sub'], undefined])
+  await terminal.unmount()
 })
 
 test('VS Code and mobile still draw an Svg with a group and an icon per node, the icons cut to their paths', async ($, on) => {
@@ -88,9 +120,9 @@ test('VS Code and mobile still draw an Svg with a group and an icon per node, th
   }
 })
 
-test('desktop, VS Code and mobile list rows: the kind\'s 16 pixel icon and the Button, indented by depth', async ($, on) => {
+test('VS Code and mobile list rows: the kind\'s 16 pixel icon and the Button, indented by depth', async ($, on) => {
   await swarm($, on)
-  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+  for (const surface of ['vscode', 'mobile'] as const) {
     const ui = await mount($, surface)
     expect((await ui.findAll({ type: 'Button' })).map((b) => b.text))
       .toEqual(['◦ main idle', '● auth manager working · m', '! auth-refactor working · GPT X Low', '○ mapper queued · GPT X'])
