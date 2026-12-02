@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Desktop: the tree is drawn with thin lines, like a file tree, instead of nested boxes. A card's label and status line pick it, with the hotkey its list row had, and the card lights under the pointer; the list is no longer drawn on desktop. From 100 columns the details and transcript sit to the right of the tree, and cards keep a set width.
+- A Claude agent's transcript in the pane opens with its brief and ends with its final report in full, with its tool calls between.
+- A Codex session's transcript shows what Codex said and did in order, its subagents' lines marked, then the final message and files. Codex's progress notes are kept up to 500 characters (new sessions only).
+- After a restart, a background agent whose end notice arrived mid-turn is judged from its own transcript, so a finished one no longer comes back as stopped.
+
 ## 0.2.0
 
 - Renamed. The plugin `codex-swarm` is now `trafficctl`, also called swarm, and the repo and its marketplace are now `claude-trafficctl` (https://github.com/SuskeDevs/claude-trafficctl), in place of `claudecode-codex-swarm`. The README now leads with the view of the swarm, with the Codex tunnel as a part of it.
