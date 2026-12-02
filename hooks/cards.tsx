@@ -41,6 +41,8 @@ const BRANCH_HEIGHT = 0.05
 const CHILD_GAP = 0.5
 const BRANCH_AT = 1
 const LINE: ThemeKey = 'inactive'
+/** The selected card's outline. Only its colour changes: a thicker outline would change the card's size and pull the tree lines out of place. */
+const SELECTED: ThemeKey = 'text'
 
 type Branch = { node: GraphNode; kids: Branch[] }
 
@@ -84,8 +86,8 @@ function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, 
   const pick = () => layout.pick(n.id)
   return (
     <Box
-      key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={outline(n)} borderDimColor={ended && !selected}
-      borderStyle={selected ? 'double' : n.kind === 'codex-sub' ? 'dashed' : 'round'} hover={{ borderColor: 'text', borderDimColor: false }}
+      key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={selected ? SELECTED : outline(n)} borderDimColor={ended && !selected}
+      borderStyle={n.kind === 'codex-sub' ? 'dashed' : 'round'} hover={{ borderColor: 'text', borderDimColor: false }}
     >
       <Box flexDirection="row" alignItems="flex-start" gap={1}>
         {icon === '' ? <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text> : <Svg source={icon} alt={KIND_LABEL[n.kind]} width={16} height={16} />}
@@ -138,7 +140,7 @@ function tree(b: Branch, depth: number, d: Drawn): RenderElement {
 }
 
 /**
- * The cards for the graph, the selected one with a double outline; `icons`, each kind's 16 pixel Svg (iconSvg), else the ✻ and ✾ glyphs.
+ * The cards for the graph, the selected one outlined in the text colour; `icons`, each kind's 16 pixel Svg (iconSvg), else the ✻ and ✾ glyphs.
  * Each level steps in 4 cells, or 2 in a pane under 60 columns, so a deep tree still fits.
  */
 export function swarmCards(g: Graph, selectedId: string | undefined, elements: CardElements, layout: CardLayout, icons?: Icons): RenderElement {

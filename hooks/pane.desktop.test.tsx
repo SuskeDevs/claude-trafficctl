@@ -52,7 +52,7 @@ test('desktop draws native cards joined by tree lines, each card a press target;
   const ui = await mount($, 'desktop')
   expect((await ui.findAll({ type: 'Svg' })).filter((s) => String(s.props.alt).startsWith('Swarm graph'))).toEqual([])
   expect(await cards(ui)).toEqual([
-    ['card:main', 'double', 'inactive', 'Main session', 'main', 'idle · this session'],
+    ['card:main', 'round', 'text', 'Main session', 'main', 'idle · this session'],
     ['card:a:a1', 'round', 'claude', 'Claude subagent', 'auth manager', 'working · m'],
     ['card:c:t-root', 'round', 'warning', 'Codex session', 'auth-refactor', 'working · GPT X Low · 1 approval waiting'],
     ['card:c:t-sub', 'dashed', 'suggestion', 'Codex subagent', 'mapper', 'queued · GPT X'],
@@ -73,11 +73,12 @@ test('desktop draws native cards joined by tree lines, each card a press target;
   // Each child sits beside its lines: the column holding them steps in 4 cells, and the card's own column follows it.
   const step = boxes.find((b) => keyed(b, 'rail:c:t-sub'))
   expect(step?.props.width).toBe(4)
-  // Pressing a card's title or its status line picks the node, as a list row did: the double outline moves and the details follow.
+  // Pressing a card's title or its status line picks the node, as a list row did: the selected outline moves, its style and so its size unchanged, and the details follow.
   await ui.press({ key: 'c:t-sub' })
-  expect((await cards(ui)).map((c) => c[1])).toEqual(['round', 'round', 'round', 'double'])
+  expect((await cards(ui)).map((c) => [c[1], c[2]])).toEqual([['round', 'inactive'], ['round', 'claude'], ['round', 'warning'], ['dashed', 'text']])
   await ui.press({ key: 'a:a1:status' })
-  expect([(await cards(ui)).map((c) => c[1]), (await ui.find({ type: 'Text', text: /Claude subagent ·/ }))?.text]).toEqual([['round', 'double', 'round', 'dashed'], 'auth manager · Claude subagent · working'])
+  expect([(await cards(ui)).map((c) => [c[1], c[2]]), (await ui.find({ type: 'Text', text: /Claude subagent ·/ }))?.text])
+    .toEqual([[['round', 'inactive'], ['round', 'text'], ['round', 'warning'], ['dashed', 'suggestion']], 'auth manager · Claude subagent · working'])
   expect((await ui.findAll({ type: 'Button' })).filter((b) => /^(main|a:a1|c:t-root|c:t-sub)$/.test(b.key ?? '')).map((b) => b.props.hotkey)).toEqual(['1', '2', '3', '4'])
   await ui.unmount()
 })
