@@ -27,7 +27,7 @@ const REPORT: CodexReport = {
   files_changed: [{ path: 'src/token.ts', kind: 'update', added: 3, removed: 1 }],
 }
 
-test('an agent\'s messages as lines: the prompt\'s first lines, the text, each call on one line with its result\'s first two', () => {
+test('an agent\'s messages as lines: the prompt\'s first lines, the text, each call on one line with its result\'s first two, the last reply as the report', () => {
   expect(agentLines(MESSAGES)).toEqual([
     { kind: 'prompt', text: 'Fix the flaky date tests.\nUse UTC.' },
     { kind: 'text', text: 'I will run the tests **first**.' },
@@ -35,12 +35,30 @@ test('an agent\'s messages as lines: the prompt\'s first lines, the text, each c
     { kind: 'result', text: 'not ok 3 date\n# fail 1', isError: true },
     { kind: 'call', text: 'Read(/repo/src/date.ts)' },
     { kind: 'result', text: 'export const x = 1' },
-    { kind: 'text', text: 'Fixed: the parser reads UTC now.' },
+    { kind: 'heading', text: 'Report' }, { kind: 'text', text: 'Fixed: the parser reads UTC now.' },
   ])
   expect([
     callLine({ tool: 'Grep', input: { path: 'src', pattern: 'toISOString' } }), callLine({ tool: 'TodoWrite', input: { todos: [] } }),
     callLine({ tool: 'mcp__x__y', input: { id: 7, note: `a\n${'b'.repeat(200)}` } }),
   ]).toEqual(['Grep(toISOString)', 'TodoWrite', `mcp__x__y(a ${'b'.repeat(97)}…)`])
+})
+
+test('a manager that writes no text between calls: its brief at the top, every call, and its hand-back in full as the report', () => {
+  // Shapes from a real workstream manager's transcript: the brief, tool calls only, then SubagentHandback({ message }).
+  const brief = 'You manage Workstream C (roman numerals) in repo "toy-text".\n\nCodex settings (required): model gpt-6.2-sol, effort low.'
+  const report = 'Status: done. Workstream C passed on the first Codex turn.\n\n- `npm test` exits 0: met. 9 tests, 9 pass.'
+  const manager: SessionMessage[] = [
+    { role: 'user', text: brief, toolUses: [] },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'u1', tool: 'mcp__trafficctl__start', input: { task: 'Write src/roman.js', cwd: '/home/u/toy' }, text: '{"ok":true}' }] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'u1', text: '{"ok":true}', isError: false }] },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'u2', tool: 'SubagentHandback', input: { message: report }, text: '{"success":true}' }] },
+  ]
+  expect(agentLines(manager, brief)).toEqual([
+    { kind: 'heading', text: 'Brief' }, { kind: 'text', text: brief }, { kind: 'call', text: 'mcp__trafficctl__start(Write src/roman.js)' },
+    { kind: 'result', text: '{"ok":true}' }, { kind: 'heading', text: 'Report' }, { kind: 'text', text: report },
+  ])
+  // Cut off mid-call: no report.
+  expect(agentLines(manager.slice(0, 2), brief).map((l) => l.kind)).toEqual(['heading', 'text', 'call', 'result'])
 })
 
 test('what the bridge kept as lines: the final message, the commands with exit codes, the files changed', () => {
@@ -97,16 +115,18 @@ test('desktop: Show transcript reads the agent\'s last 40 messages into the deta
   await ui.press({ key: 'show-transcript' })
   expect(reads).toEqual([{ agentId: 'a1', last: 40 }])
   expect((await ui.find({ type: 'Text', text: 'Transcript, last 40 messages' }))?.props.bold).toBe(true)
+  // The brief, read in the same window here, heads it; the last reply is the report.
   expect(await shown(ui)).toEqual({
-    markdown: ['I will run the tests **first**.', 'Fixed: the parser reads UTC now.'],
-    lines: ['› Fix the flaky date tests.\nUse UTC.', '● Bash(npm test)', '  ⎿ not ok 3 date\n    # fail 1', '● Read(/repo/src/date.ts)', '  ⎿ export const x = 1'],
+    markdown: ['Fix the flaky date tests.\nUse UTC.\nRun npm test.', 'I will run the tests **first**.', 'Fixed: the parser reads UTC now.'],
+    lines: ['● Bash(npm test)', '  ⎿ not ok 3 date\n    # fail 1', '● Read(/repo/src/date.ts)', '  ⎿ export const x = 1'],
   })
+  expect((await ui.findAll({ type: 'Text' })).map((t) => t.text).filter((t) => t === 'Brief' || t === 'Report')).toEqual(['Brief', 'Report'])
   expect((await ui.find({ type: 'Text', text: /⎿ not ok/ }))?.props.color).toBe('error')
   // While the agent works it is read again every 3 s, not on every redraw.
   rows.push({ role: 'assistant', text: 'Now the lint.', toolUses: [] })
   b.emit([{ type: 'tokens', session_id: 'cx-1', thread_id: 't-root', total: 100 }])
   await b.clock.advance(1000)
-  expect([reads.length, (await shown(ui)).markdown.length]).toEqual([1, 2])
+  expect([reads.length, (await shown(ui)).markdown.length]).toEqual([1, 3])
   await b.clock.advance(2000)
   expect([reads.length, (await shown(ui)).markdown.at(-1)]).toEqual([2, 'Now the lint.'])
   await ui.press({ key: 'hide-transcript' })
@@ -132,7 +152,7 @@ test('terminal: View transcript stays the main action beside Show transcript; re
   views.deny = 'the session draws no main view here.'
   await ui.press({ key: 'transcript' })
   expect(toasts).toEqual(['No transcript to show: the session draws no main view here. It is shown in the pane instead.'])
-  expect((await shown(ui)).markdown).toEqual(['I will run the tests **first**.', 'Fixed: the parser reads UTC now.'])
+  expect((await shown(ui)).markdown).toEqual(['Fix the flaky date tests.\nUse UTC.\nRun npm test.', 'I will run the tests **first**.', 'Fixed: the parser reads UTC now.'])
   expect(await ui.find({ type: 'Button', key: 'hide-transcript' })).toBeDefined()
   await ui.unmount()
 })
@@ -154,5 +174,28 @@ test('a Codex session: Show transcript shows what the bridge kept, the final mes
   b.emit([{ type: 'tokens', session_id: 'cx-1', thread_id: 't-root', total: 100 }])
   await b.clock.advance(500)
   expect((await ui.find({ type: 'Text', text: /keeps no report/ }))?.text).toBe('The bridge keeps no report for this session.')
+  await ui.unmount()
+})
+
+test('a Codex session: what Codex said and did comes first, a subagent\'s lines marked, then the final message and files; no separate command list', async ($, on) => {
+  const { b } = await swarm($, on)
+  // Shapes from a real run's activity events: the root's notes and commands, and a subagent's.
+  b.routes['GET /sessions/cx-1/activity'] = () => ({ lines: [
+    { text: 'I\u2019ll read the repo\u2019s style examples, then write the implementation while one subagent writes the tests.', from: null },
+    { text: "running: /bin/bash -lc 'git status --short'", from: null },
+    { text: 'I\u2019ll use the contract and the existing test style to write the Roman numeral tests.', from: 'roman_tests' },
+    { text: 'editing: /home/u/toy/test/roman.test.js', from: 'roman_tests' },
+    { text: 'subagents: wait', from: null },
+  ] })
+  const ui = await mount($, 'desktop')
+  await ui.press({ key: 'c:t-root' })
+  await ui.press({ key: 'show-transcript' })
+  expect(await shown(ui)).toEqual({
+    markdown: ['I\u2019ll read the repo\u2019s style examples, then write the implementation while one subagent writes the tests.',
+      '[roman_tests] I\u2019ll use the contract and the existing test style to write the Roman numeral tests.', 'The whole final message.\n\nTests pass.'],
+    lines: ["● running: /bin/bash -lc 'git status --short'", '● [roman_tests] editing: /home/u/toy/test/roman.test.js', '● subagents: wait', '● update src/token.ts +3 -1'],
+  })
+  expect((await ui.find({ type: 'Text', text: 'What Codex said and did' }))?.props.bold).toBe(true)
+  expect(b.fetches.filter((f) => f.startsWith('GET /sessions/cx-1/activity'))).toEqual(['GET /sessions/cx-1/activity?last=60'])
   await ui.unmount()
 })

@@ -14,8 +14,10 @@ import type { OnEvents, Reply } from './bridge-client'
 import { call, ensureBridge, hasSavedSessions, startEventLoop } from './bridge-client'
 import { graphRestore } from './graph'
 
-/** A Claude agent the history names, finished. */
-export type FoundAgent = { id: string; parentId?: string; label: string; task: string; role?: string; model?: string; effort?: string; status: NodeStatus; cwd?: string }
+/** A Claude agent the history names, finished. `open`: its end is judged from its own transcript, since its parent's says nothing. */
+export type FoundAgent = {
+  id: string; parentId?: string; label: string; task: string; role?: string; model?: string; effort?: string; status: NodeStatus; cwd?: string; open?: true
+}
 /** A Codex session report as a tool result gave it. */
 export type FoundReport = { thread_id: string; [field: string]: unknown }
 export type History = { agents: FoundAgent[]; reports: FoundReport[] }
@@ -49,11 +51,13 @@ export function readTranscript(messages: readonly SessionMessage[], parentId?: s
       if (use.tool === 'Agent' && use.agentId !== undefined) {
         const result = (typeof use.result === 'object' && use.result !== null ? use.result : {}) as Record<string, unknown>
         const { name, description, subagent_type: role, model, effort } = use.input
-        // A foreground agent that answered is done; one launched in the background, or cut by the restart, stopped unless a notification says more.
-        const status: NodeStatus = use.isError === true ? 'failed' : result.status === 'completed' ? 'done' : 'stopped'
+        // A foreground agent that answered is done. One launched in the background, or cut by the restart, is judged from its own
+        // transcript unless a notification here says how it ended; a notification that came mid-turn is stored where this read cannot see it.
+        const open = use.isError !== true && result.status !== 'completed'
         agents.push({
           id: use.agentId, parentId, label: word(name) ?? word(description) ?? 'agent', task: word(description) ?? '', role: word(role),
-          model: word(result.resolvedModel) ?? word(model), effort: word(effort), status, cwd: word(result.worktreePath),
+          model: word(result.resolvedModel) ?? word(model), effort: word(effort), status: use.isError === true ? 'failed' : open ? 'stopped' : 'done',
+          cwd: word(result.worktreePath), ...(open ? { open: true as const } : {}),
         })
       } else if (CODEX_TOOL.test(use.tool)) {
         const answer = parsed(use.text) ?? parsed(use.result)
@@ -64,7 +68,13 @@ export function readTranscript(messages: readonly SessionMessage[], parentId?: s
       }
     }
   }
-  return { agents: agents.map((a) => ({ ...a, status: ended.get(a.id) ?? a.status })), reports }
+  return { agents: agents.map(({ open, ...a }) => (ended.has(a.id) ? { ...a, status: ended.get(a.id)! } : { ...a, ...(open ? { open } : {}) })), reports }
+}
+
+/** How an agent ended, from its own transcript: done on its hand-back or on a reply with no call after it; stopped when cut off mid-call. */
+export function endOf(messages: readonly SessionMessage[]): NodeStatus {
+  const last = messages.findLast((m) => m.role === 'assistant')
+  return last !== undefined && (last.toolUses.length === 0 || last.toolUses.some((use) => use.tool === 'SubagentHandback')) ? 'done' : 'stopped'
 }
 
 /** The session's history: the main transcript, then each agent's own, breadth first, for at most MOST_AGENTS agents. */
@@ -78,6 +88,11 @@ export async function readHistory($: EngineInterface): Promise<History> {
       return []
     })
     if (Array.isArray(read)) {
+      const mine = found.agents.find((a) => a.id === agentId)
+      if (mine?.open === true) {
+        mine.status = endOf(read)
+        delete mine.open
+      }
       const one = readTranscript(read, agentId)
       for (const a of one.agents.filter((a) => !found.agents.some((f) => f.id === a.id))) {
         found.agents.push(a)

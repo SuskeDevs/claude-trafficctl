@@ -263,7 +263,7 @@ export function addPaneHooks(on: On): void {
       node.kind === 'claude'
         ? transcriptView(`Transcript, last ${READ_MOST} messages`, await agentTranscript($, node.id.slice(2), isLive(node.status)), { Box, Text, Markdown })
         : node.mark === 'deleted' ? transcriptView('Transcript', [{ kind: 'note', text: 'Session deleted' }], { Box, Text, Markdown })
-        : transcriptView('What the bridge kept', await codexTranscript($, report, status !== undefined), { Box, Text, Markdown }),
+        : transcriptView('What the bridge kept', await codexTranscript($, report, status !== undefined, node.sessionId, isLive(node.status)), { Box, Text, Markdown }),
     ]
     const detail = node === undefined ? [] : [
       <Text wrap="truncate-end">

@@ -208,7 +208,7 @@ function reduceEvent(g: Graph, e: GraphEvent, now: number): Graph {
     case 'tokens':
       return put(g, id, { tokens: count(e.total), contextWindow: count(e.context_window) }, now)
     case 'activity':
-      return put(g, id, { activity: text(e.text) }, now)
+      return put(g, id, { activity: text(e.text)?.split('\n')[0]!.slice(0, 120) }, now) // the event holds Codex's whole note
     case 'session.owner':
       return root === undefined ? g : put(g, root.id, { owner: text(e.to) }, now)
     case 'session.closed': // what still runs in it is stopped; what finished keeps its end

@@ -166,3 +166,24 @@ test('with the Codex CLI missing the tools are not listed, and the saved session
   expect(await rows(ui, /^Codex$/)).toEqual(['Codex        Codex unavailable; restored from the saved summary'])
   await ui.unmount()
 })
+
+test('a background agent whose end its parent\'s rows do not show is judged from its own transcript: hand-back or a last reply is done, cut off mid-call stopped', async ($, on) => {
+  // As in a real run: the planner's and a manager's notifications came mid-turn, as rows this read does not get.
+  const launched = (id: string, description: string) => agent(id, { description }, { status: 'async_launched' })
+  const brief = { role: 'user' as const, text: 'You manage one workstream.', toolUses: [] }
+  const transcripts = {
+    main: [said(launched('aplan', 'Plan three workstreams'), launched('aroman', 'Workstream C: roman numerals'), launched('aquiet', 'Answer once'),
+      launched('acut', 'Cut off'), launched('anoted', 'Noted'))],
+    aplan: [brief, said({ tool_use_id: 'h1', tool: 'SubagentHandback', input: { message: '# Plan: three independent workstreams' }, text: '{"success":true}' })],
+    aroman: [brief, said(codex('mcp__trafficctl__stop', { ok: true })), said({ tool_use_id: 'h2', tool: 'SubagentHandback', input: { message: 'Status: done.' } })],
+    aquiet: [brief, { role: 'assistant' as const, text: 'All three pass.', toolUses: [] }],
+    acut: [brief, said({ tool_use_id: 'b1', tool: 'Bash', input: { command: 'npm test' } })],
+    anoted: [brief, said({ tool_use_id: 'b2', tool: 'Bash', input: { command: 'npm test' } })],
+  }
+  transcripts.main.push(notice('anoted', 'completed')) // a notification the read does see still decides
+  const { w } = await boot($, on, { transcripts })
+
+  expect(w.writes.at(-1)?.nodes.slice(1).map((n) => [n.id, n.status])).toEqual([
+    ['a:aplan', 'done'], ['a:aroman', 'done'], ['a:aquiet', 'done'], ['a:acut', 'stopped'], ['a:anoted', 'done'],
+  ])
+})
