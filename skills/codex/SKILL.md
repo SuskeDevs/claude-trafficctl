@@ -71,6 +71,7 @@ Never approve on your own a destructive action (deleting data, a force push, rew
 - Never end your turn while one of your Codex sessions is running or waiting on you. Call `wait` instead. If your run ends, your sessions pass to your parent, which then has to pick them up.
 - Esc does not stop Codex. `stop` does, and so does `/trafficctl stop` typed by the person.
 - Stop every session you no longer need. A `limit` error means too many sessions are running: wait for one to finish, or stop one.
+- After Claude Code restarts or resumes, earlier sessions are listed again as finished, and `send` continues one. `deleted` means Codex no longer has the thread: start a new session. `archived` means the person archived it: tell them the command the message names, and do not run it yourself.
 - No commits. Codex must not commit or push. `.git` is read-only in its sandbox, so a commit shows up as an approval: deny it. Do not commit yourself unless the person asked, since commits are their call. Report the folder and branch so they can.
 
 ## Worktrees

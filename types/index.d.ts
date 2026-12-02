@@ -53,6 +53,8 @@ export type GraphNode = {
   owner?: string
   /** Open approvals on this node. */
   approvals: number
+  /** A restored Codex root whose thread Codex deleted or archived, or that could not be checked because Codex would not start (finding 18). */
+  mark?: 'deleted' | 'archived' | 'unavailable'
 }
 
 /** The swarm graph, written at most every 200 ms while shown, twice a second otherwise. Finished nodes stay until the session ends. */

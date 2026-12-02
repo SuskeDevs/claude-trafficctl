@@ -25,7 +25,7 @@ import { getDefaults } from './defaults'
 import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
 import { iconPaths, iconSvg, kindClass, svgAlt, svgLayout, svgSize, svgSource } from './draw-svg'
 import type { Icons } from './draw-svg'
-import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf, textTree, treeRows } from './draw-text'
+import { KIND_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf, statusOf, textTree, treeRows } from './draw-text'
 import { recentFlows } from './flows'
 import { isLive, PANE, readGraph } from './graph'
 import { roomyLayout } from './layout'
@@ -53,6 +53,12 @@ let icons: Promise<NodeIcons | undefined> | undefined
 type Status = { sessions?: CodexReport[]; approvals?: Approval[] }
 
 const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
+/** What a restored Codex root's mark means, for its detail (finding 18). */
+function markLine(n: GraphNode): string | undefined {
+  if (n.mark === 'deleted') return 'Session deleted in Codex; its saved summary is shown'
+  if (n.mark === 'archived') return `Archived in Codex; codex unarchive ${n.id.slice(2)} brings it back`
+  return n.mark === 'unavailable' ? 'Codex unavailable; restored from the saved summary' : undefined
+}
 
 function counts(g: Graph): string {
   const of = (test: (n: GraphNode) => boolean): number => g.nodes.filter(test).length
@@ -100,7 +106,7 @@ async function details($: EngineInterface, g: Graph, n: GraphNode, status: Statu
     ['Folder', n.cwd],
     ['Tokens', n.tokens === undefined ? undefined : tokens(n.tokens) + (n.contextWindow ? ` of ${tokens(n.contextWindow)}` : '')],
     ['Elapsed', n.startedAt > 0 ? elapsed((n.endedAt ?? now) - n.startedAt) : undefined],
-    ['Activity', n.activity],
+    ['Activity', n.activity], ['Codex', markLine(n)],
   ]
   const open = g.approvals.filter((a) => a.nodeId === n.id).map((a) => a.id)
   if (isCodex(n)) {
@@ -236,7 +242,7 @@ export function addPaneHooks(on: On): void {
       const button = (
         <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
           {mark}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
-          {' '}<Text dimColor>{STATUS_LABEL[n.status]}</Text>{run === '' ? '' : <Text dimColor>{` · ${run}`}</Text>}
+          {' '}<Text dimColor>{statusOf(n)}</Text>{run === '' ? '' : <Text dimColor>{` · ${run}`}</Text>}
         </Button>
       )
       if (rowIcons === undefined || icon === '') return button
@@ -256,19 +262,20 @@ export function addPaneHooks(on: On): void {
     const shown = node === undefined || !showing ? [] : [
       node.kind === 'claude'
         ? transcriptView(`Transcript, last ${READ_MOST} messages`, await agentTranscript($, node.id.slice(2), isLive(node.status)), { Box, Text, Markdown })
+        : node.mark === 'deleted' ? transcriptView('Transcript', [{ kind: 'note', text: 'Session deleted' }], { Box, Text, Markdown })
         : transcriptView('What the bridge kept', await codexTranscript($, report, status !== undefined), { Box, Text, Markdown }),
     ]
     const detail = node === undefined ? [] : [
       <Text wrap="truncate-end">
         <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>
-        {' · '}<Text color={statusKey(node)}>{STATUS_LABEL[node.status]}</Text>
+        {' · '}<Text color={statusKey(node)}>{statusOf(node)}</Text>
       </Text>,
       ...(await details($, g, node, status, report)).map(([key, value]) => <Text wrap="truncate-end"><Text dimColor>{key.padEnd(13)}</Text>{oneLine(value)}</Text>),
       ...(agent === undefined ? [] : [<Button key="transcript" onPress={() => viewTranscript($, agent.id, node.id)}>View transcript</Button>]),
       ...(node.kind !== 'claude' && node.kind !== 'codex' ? [] : [showing
         ? <Button key="hide-transcript" onPress={() => update($, transcriptOf, () => '')}>Hide transcript</Button>
         : <Button key="show-transcript" onPress={() => update($, transcriptOf, () => node.id)}>Show transcript</Button>]),
-      ...(node.kind === 'codex' ? [
+      ...(node.kind === 'codex' && node.mark !== 'deleted' ? [
         <Text><Text dimColor>{'Resume'.padEnd(13)}</Text>{`codex resume ${node.id.slice(2)}`}</Text>,
         <Button key="copy-resume" onPress={(press) => $.ui.copy({ text: `codex resume ${node.id.slice(2)}`, surface: press.surface })}>Copy</Button>,
       ] : []),

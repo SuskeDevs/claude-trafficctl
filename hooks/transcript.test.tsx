@@ -77,6 +77,7 @@ async function swarm($: Engine, on: On) {
     { type: 'turn.started', session_id: 'cx-1', thread_id: 't-root' },
   ])
   await b.clock.advance(500)
+  reads.splice(0) // the session start's read of the history, for a restore
   return { b, rows, reads, toasts, views }
 }
 

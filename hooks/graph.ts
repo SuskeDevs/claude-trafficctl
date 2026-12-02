@@ -13,13 +13,14 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentReportInput, AgentSpawnInput, EngineInterface, On, TurnCompleteInput } from 'claude-code'
 import type { Graph, GraphNode, NodeStatus } from '../types'
 import { addHandoffs, handoffsOf } from './flows'
+import type { FoundAgent } from './restore'
 
 /** A bridge event as /events gives it (plan 7.2). */
 export type GraphEvent = { seq?: number; at?: string; type: string; [field: string]: unknown }
 type Sub = { thread_id: string; nickname: string | null; role: string | null; state: string; model: string | null; effort: string | null }
 type Report = {
   session_id: string; thread_id: string; name: string | null; owner: string; state: string; model: string | null; effort: string | null
-  cwd: string; last_activity: string | null; tokens?: { total: number; context_window: number }; subagents?: Sub[]
+  cwd: string; last_activity: string | null; tokens?: { total: number; context_window: number }; subagents?: Sub[]; mark?: string
 }
 
 const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
@@ -69,6 +70,29 @@ function put(g: Graph, id: string, fields: Partial<GraphNode>, now: number): Gra
   const keys = new Set([...Object.keys(node), ...Object.keys(before ?? {})]) as Set<keyof GraphNode>
   if (before !== undefined && [...keys].every((key) => node[key] === before[key])) return g
   return { ...g, nodes: before === undefined ? [...g.nodes, node] : g.nodes.map((n) => (n === before ? node : n)) }
+}
+
+/** A Codex root's mark set, or cleared when `mark` is none of the three. */
+function marked(g: Graph, id: string, mark: unknown): Graph {
+  const before = g.nodes.find((n) => n.id === id)
+  const next = mark === 'deleted' || mark === 'archived' || mark === 'unavailable' ? mark : undefined
+  if (before === undefined || before.mark === next) return g
+  const node: GraphNode = { ...before }
+  if (next === undefined) delete node.mark
+  else node.mark = next
+  return { ...g, nodes: g.nodes.map((n) => (n === before ? node : n)) }
+}
+
+/** Claude agents the session's history names, finished; one already drawn is left. Their end holds as a report's does. */
+export function reduceRestoredAgents(g: Graph, agents: readonly FoundAgent[], now: number): Graph {
+  let next = g
+  for (const a of agents.filter((a) => !has(g, agentNode(a.id)))) {
+    next = put(next, agentNode(a.id), {
+      kind: 'claude', parentId: parentOf(next, a.parentId), label: a.label, task: a.task, role: a.role, status: a.status, model: a.model, effort: a.effort,
+      cwd: a.cwd, startedAt: 0, reportedAt: now,
+    }, now)
+  }
+  return settle(next)
 }
 
 /** Codex roots hang under their owner's node, or main until it is there; each node counts its open approvals. */
@@ -199,6 +223,8 @@ function reduceEvent(g: Graph, e: GraphEvent, now: number): Graph {
       return { ...g, approvals: g.approvals.filter((a) => a.id !== e.approval_id) }
     case 'codex.state':
       return withCodex(g, e)
+    case 'session.marked':
+      return marked(g, id, e.mark)
     default:
       return g
   }
@@ -234,12 +260,15 @@ export function reduceSnapshot(g: Graph, snapshot: { seq?: unknown; codex?: unkn
     const id = codexNode(r.thread_id)
     const before = next.nodes.find((n) => n.id === id)
     const ended = r.state === 'closed' && before !== undefined && isFinished(before.status)
+    // Finished before this graph first saw it, as a restored session is: its start is not known here, so no Elapsed.
+    const isOld = before === undefined && isFinished(SESSION[r.state] ?? 'working')
     listed.add(id)
     next = put(next, id, {
       kind: 'codex', owner: r.owner, label: r.name ?? r.session_id, sessionId: r.session_id, status: ended ? before.status : SESSION[r.state] ?? 'working',
       model: r.model ?? undefined, effort: r.effort ?? undefined, cwd: r.cwd, activity: r.last_activity ?? undefined,
-      tokens: before?.tokens ?? r.tokens?.total, contextWindow: r.tokens?.context_window || undefined,
+      tokens: before?.tokens ?? r.tokens?.total, contextWindow: r.tokens?.context_window || undefined, ...(isOld ? { startedAt: 0 } : {}),
     }, now)
+    next = marked(next, id, r.mark)
     for (const s of r.subagents ?? []) {
       listed.add(codexNode(s.thread_id))
       next = put(next, codexNode(s.thread_id), {
@@ -355,6 +384,14 @@ export async function resetGraph($: EngineInterface): Promise<void> {
   current = EMPTY_GRAPH
   loading = Promise.resolve()
   await update($, graph, () => EMPTY_GRAPH)
+}
+
+/** After a restart (restore.ts): the agents the history names, then one read of the agent list for what it still holds of them. */
+export async function graphRestore($: EngineInterface, agents: readonly FoundAgent[]): Promise<void> {
+  if (agents.length === 0) return
+  await change($, (g, now) => reduceRestoredAgents(g, agents, now))
+  const listed = await $.agent.list().catch(() => [])
+  if (listed.length > 0) await change($, (g, now) => reduceAgentList(g, listed, now))
 }
 
 /** From agents.ts's agent.spawn hook, since a plugin hooks an event once. */

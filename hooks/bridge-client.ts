@@ -225,13 +225,23 @@ export async function startEventLoop($: EngineInterface, onEvents: OnEvents, onS
   $.clock.after(0, () => void tick())
 }
 
-/** Plugin reload (plan 7.3): a bridge already answering for this session is taken up and followed again. */
-export async function resume($: EngineInterface, onEvents: OnEvents, onSnapshot?: (snapshot: Reply) => unknown): Promise<void> {
+/** Plugin reload (plan 7.3): a bridge already answering for this session is taken up and followed again. True when one answered. */
+export async function resume($: EngineInterface, onEvents: OnEvents, onSnapshot?: (snapshot: Reply) => unknown): Promise<boolean> {
   const at = await place($)
   const alive = await health($, at.socketPath)
-  if (alive?.ok !== true) return
+  if (alive?.ok !== true) return false
   await adopt($, at, alive)
   await startEventLoop($, onEvents, onSnapshot)
+  return true
+}
+
+/** Whether an earlier bridge left Codex sessions in this Claude session's state folder (finding 18). */
+export async function hasSavedSessions($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.fs.list((await place($)).stateDir)).some((entry) => /^cx-\d+$/.test(entry.name))
+  } catch {
+    return false // no folder: nothing was saved
+  }
 }
 
 /** Called at every session.start, a reload's too: an /events loop of an older generation stops. */

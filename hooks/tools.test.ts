@@ -153,7 +153,7 @@ test('start with a worktree makes it from the caller\'s folder and runs Codex th
   expect(await use($, 'start', { task: 'x', worktree: 'alpha' }))
     .toEqual({ ok: true, session: expect.objectContaining({ cwd: ALPHA }), worktree: { path: ALPHA, branch: 'codex/alpha', created: true }, warnings: [] })
   expect(w.runs).toContain(`git -C ${REPO} worktree add -b codex/alpha ${ALPHA} HEAD`)
-  expect(posts(w, '/sessions')).toEqual([{ owner: 'main', task: 'x', name: 'alpha', cwd: ALPHA, sandbox: 'workspace-write' }])
+  expect(posts(w, '/sessions')).toEqual([{ owner: 'main', task: 'x', name: 'alpha', cwd: ALPHA, sandbox: 'workspace-write', worktree: 'alpha' }])
 })
 
 test('start refuses with limit once maxRunningSessions are running', { options: { maxRunningSessions: 2 } }, async ($, on) => {

@@ -1,0 +1,168 @@
+import type { On, SessionMessage, ToolUseSummary } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { Graph } from '../types'
+import { callTool } from './fake-bridge'
+
+// A new Claude Code process on a session that ran before (finding 18). The test
+// hooks stand for the machine: the session's history, the state folder an
+// earlier bridge left, and a bridge that answers only once it is launched.
+
+const SESSION = 'feedc0ffee00-restore'
+const STATE = `/home/u/.local/state/claude-trafficctl/${SESSION}`
+const TOKENS = { input: 14_909, cached_input: 11_648, output: 5, reasoning: 0, total: 14_914, context_window: 258_400 }
+const SAVED = [
+  { session_id: 'cx-1', thread_id: 'thr-1', name: 'fix-dates', owner: 'a2', state: 'completed', model: 'gpt-6.2-sol', effort: 'low', cwd: '/home/u/repo', tokens: TOKENS,
+    final_message: 'Done.', log_path: null, commands: [{ command: 'npm test', exit_code: 0 }], files_changed: [{ path: 'src/date.ts', kind: 'update', added: 2, removed: 1 }], mark: 'deleted' },
+  { session_id: 'cx-2', thread_id: 'thr-2', name: 'lint', owner: 'main', state: 'interrupted', cwd: '/home/u/repo', tokens: TOKENS, final_message: null, log_path: null },
+]
+const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} } as const
+
+const said = (...toolUses: ToolUseSummary[]): SessionMessage => ({ role: 'assistant', text: '', toolUses })
+const agent = (agentId: string, input: Record<string, unknown>, result?: object): ToolUseSummary =>
+  ({ tool_use_id: `u-${agentId}`, tool: 'Agent', input, agentId, ...(result === undefined ? {} : { result: { agentId, ...result }, text: 'ok' }) })
+const codex = (tool: string, answer: object): ToolUseSummary => ({ tool_use_id: `u-${tool}`, tool, input: {}, text: JSON.stringify(answer) })
+const notice = (id: string, status: string): SessionMessage =>
+  ({ role: 'user', text: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n</task-notification>`, toolUses: [] })
+
+async function boot($: Engine, on: On, w0: { saved?: boolean; codex?: boolean; transcripts?: Record<string, SessionMessage[]>; sessions?: object[] } = {}) {
+  const clock = mock.clock(on)
+  const w = { up: false, runs: [] as string[], fetches: [] as string[], writes: [] as Graph[], tools: [] as string[], queued: [] as object[], held: [] as (() => void)[] }
+  const codexState = w0.codex === false ? { state: 'unavailable', reason: 'codex app-server did not start: spawn codex ENOENT' } : { state: 'ready' }
+  const ok = (r: object, status = 200) => ({ value: { status, ok: status === 200, headers: {}, text: JSON.stringify({ ok: status === 200, ...r }) } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: SESSION }))
+  on('env.get', (_, e) => ({ value: ({ HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } as Record<string, string>)[e.name] }))
+  on('fs.read', (_, e) => ({ value: e.path.endsWith('.svg') ? '<svg><path d="M0 0h1z"/></svg>' : '{ "version": "0.2.0" }' }))
+  on('fs.list', (_, e) => {
+    if (w0.saved !== true || e.path !== STATE) throw new Error(`ENOENT: ${e.path}`)
+    return { value: [{ name: 'cx-1', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }, { name: 'bridge.log', kind: 'file', size: 0, mtimeMs: 0, isLink: false }] }
+  })
+  on('session.messages', (_, e) => ({ value: w0.transcripts?.[(e as { agentId?: string }).agentId ?? 'main'] ?? [] }))
+  on('agent.list', () => ({ value: [] }))
+  on('ui.log', () => ({ value: undefined }))
+  on('tool.register', (_, e) => (w.tools.push(e.name), { value: { tool: `mcp__trafficctl__${e.name}` } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('process.run', (_, e) => {
+    w.runs.push(e.argv[0] === 'node' ? 'launch' : e.argv.join(' '))
+    if (e.argv[0] === 'codex' && w0.codex === false) throw new Error('Executable not found in $PATH: "codex"')
+    if (e.argv[0] === 'node') w.up = true
+    return { value: { exitCode: 0, stdout: e.argv[0] === 'node' ? '{"pid":7}\n' : 'codex-cli 0.172.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('http.fetch', async (_, e) => {
+    const route = `${e.init?.method ?? 'GET'} ${new URL(e.url).pathname}`
+    w.fetches.push(`${route}${e.init?.body ? ` ${String(e.init.body)}` : ''}`)
+    if (!w.up) throw new Error('connect ENOENT')
+    if (route === 'GET /events') {
+      if (w.queued.length === 0) await new Promise<void>((resolve) => w.held.push(resolve))
+      const events = w.queued.splice(0) as { seq: number }[]
+      return ok({ events, next: events.at(-1)?.seq ?? 0 })
+    }
+    if (route === 'POST /sessions/cx-1/send') return ok({ error: 'deleted', message: 'Session deleted' }, 410)
+    return ok({ version: '0.2.0', pid: 7, codex: codexState, seq: 0, sessions: w0.sessions ?? [], approvals: [], agents: [], restored: ['cx-3', 'cx-4'] })
+  })
+  on('state.set', (_, e, next) => {
+    if (e.key === 'graph') w.writes.push((e.value as { value: Graph }).value)
+    return next(e)
+  })
+  await $.session.start({ cwd: '/home/u/repo', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  await clock.advance(1000)
+  let seq = 0
+  const emit = (events: object[]) => {
+    w.queued.push(...events.map((event) => ({ seq: (seq += 1), at: '', ...event })))
+    w.held.shift()?.()
+  }
+  const node = (id: string) => w.writes.at(-1)?.nodes.find((n) => n.id === id)
+  return { w, clock, emit, node }
+}
+
+type Drawing = { findAll: (q: { type: string }) => Promise<{ text: string }[]> }
+const texts = async (ui: Drawing): Promise<string[]> => (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+/** The detail's rows, key padded to 13, with a value. */
+const rows = async (ui: Drawing, key: RegExp): Promise<string[]> => (await texts(ui)).filter((t) => key.test(t.slice(0, 13).trim()) && t.length > 13)
+
+test('a restart with saved files: Claude agents come back from the history, finished, and Codex sessions from the bridge, marked', async ($, on) => {
+  const transcripts = {
+    main: [
+      said(agent('a1', { description: 'Plan the work', subagent_type: 'Plan', name: 'planner' }, { status: 'completed', resolvedModel: 'claude-fable-5-2' }),
+        agent('a2', { description: 'Workstream B: dates', model: 'opus', effort: 'high' }, { status: 'async_launched' })),
+      notice('a2', 'failed'),
+    ],
+    a1: [said(agent('a3', { description: 'Look around', subagent_type: 'Explore' }))], // in flight when the process ended
+  }
+  const { w, clock, emit, node } = await boot($, on, { saved: true, transcripts, sessions: SAVED })
+
+  expect(w.runs).toEqual(['codex --version', 'launch'])
+  expect(w.fetches.filter((f) => f.startsWith('POST'))).toEqual([]) // the bridge restores its own files; the history named none
+  expect(w.writes.at(-1)?.nodes.map((n) => [n.id, n.parentId ?? null, n.status])).toEqual([
+    ['main', null, 'idle'], ['a:a1', 'main', 'done'], ['a:a2', 'main', 'failed'], ['a:a3', 'a:a1', 'stopped'], ['c:thr-1', 'a:a2', 'done'], ['c:thr-2', 'main', 'stopped'],
+  ])
+  expect([node('a:a1'), node('a:a2')]).toMatchObject([{ label: 'planner', role: 'Plan', model: 'claude-fable-5-2' }, { label: 'Workstream B: dates', model: 'opus', effort: 'high' }])
+  expect(node('c:thr-1')).toMatchObject({ label: 'fix-dates', mark: 'deleted', tokens: 14_914, contextWindow: 258_400, sessionId: 'cx-1' })
+
+  // Deleted: the detail keeps the saved summary, the transcript says only that, and a send is refused.
+  const ui = await $.ui.mount({ plugin: 'trafficctl', surface: 'desktop', component: 'Pane', requestId: 'swarm', props: PANE })
+  await ui.press({ key: 'c:thr-1' })
+  expect((await texts(ui)).filter((t) => t.startsWith('fix-dates ·'))).toEqual(['fix-dates · Codex session · done · deleted'])
+  expect(await rows(ui, /^(Tokens|Elapsed|Codex|Last message|Resume)$/)).toEqual([
+    'Tokens       14.9k of 258.4k', 'Codex        Session deleted in Codex; its saved summary is shown', 'Last message Done.',
+  ])
+  // The card says so too, and a restored session shows no Elapsed, since its start is not known.
+  expect((await texts(ui)).some((t) => t.startsWith('done') && t.includes('deleted'))).toBe(true)
+  await ui.press({ key: 'show-transcript' })
+  expect((await texts(ui)).slice((await texts(ui)).indexOf('Transcript'))).toEqual(['Transcript', 'Session deleted'])
+  expect(JSON.parse(String((await callTool($, { tool: 'mcp__trafficctl__send', session_id: 'cx-1', message: 'More.' })).result)))
+    .toEqual({ ok: false, error: 'deleted', message: 'Session deleted' })
+
+  // Archived live, then unarchived: the mark comes and goes.
+  emit([{ type: 'session.marked', session_id: 'cx-2', thread_id: 'thr-2', mark: 'archived' }])
+  await clock.advance(1000)
+  expect(node('c:thr-2')?.mark).toBe('archived')
+  await ui.press({ key: 'c:thr-2' })
+  expect(await rows(ui, /^Codex$/)).toEqual(['Codex        Archived in Codex; codex unarchive thr-2 brings it back'])
+  emit([{ type: 'session.marked', session_id: 'cx-2', thread_id: 'thr-2', mark: null }])
+  await clock.advance(1000)
+  expect(node('c:thr-2')?.mark).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a resume under a new session id: the sessions that start, status and wait results name go to the bridge, from before the rename too', async ($, on) => {
+  const transcripts = {
+    main: [said(
+      codex('mcp__codex-swarm__start', { ok: true, session: { session_id: 'cx-1', thread_id: 'thr-old', owner: 'main', name: 'old', state: 'running' } }),
+      codex('mcp__swarm__status', { ok: true, sessions: [{ session_id: 'cx-1', thread_id: 'thr-old', state: 'completed', final_message: 'Old done.' }] }),
+      agent('a1', { description: 'Manager' }, { status: 'completed' }),
+    )],
+    a1: [said(
+      codex('mcp__trafficctl__start', { ok: true, session: { session_id: 'cx-2', thread_id: 'thr-new', owner: 'a1', state: 'running' } }),
+      codex('mcp__trafficctl__start', { ok: false, error: 'limit', message: 'too many' }), codex('Bash', { ok: true, session: { thread_id: 'not-codex' } }),
+    )],
+  }
+  const { w } = await boot($, on, { transcripts })
+
+  expect(w.runs).toEqual(['codex --version', 'launch'])
+  const posted = w.fetches.filter((f) => f.startsWith('POST /restore ')).map((f) => JSON.parse(f.slice('POST /restore '.length)) as unknown)
+  expect(posted).toEqual([{ sessions: [
+    { session_id: 'cx-1', thread_id: 'thr-old', owner: 'main', name: 'old', state: 'completed', final_message: 'Old done.' },
+    { session_id: 'cx-2', thread_id: 'thr-new', owner: 'a1', state: 'running' },
+  ] }])
+})
+
+test('nothing saved and no history: no bridge is launched', async ($, on) => {
+  const { w } = await boot($, on, { transcripts: { main: [{ role: 'user', text: 'Hello.', toolUses: [] }] } })
+
+  expect([w.runs, w.fetches]).toEqual([['codex --version'], ['GET /health']])
+})
+
+test('with the Codex CLI missing the tools are not listed, and the saved sessions still come back, marked unavailable', async ($, on) => {
+  const sessions = [{ ...SAVED[1], mark: 'unavailable' }]
+  const { w, node } = await boot($, on, { saved: true, codex: false, sessions })
+
+  expect([w.tools, w.runs]).toEqual([[], ['codex --version', 'launch']])
+  expect([node('c:thr-2')?.mark, w.writes.at(-1)?.codex]).toEqual(['unavailable', 'unavailable'])
+  const ui = await $.ui.mount({ plugin: 'trafficctl', surface: 'desktop', component: 'Pane', requestId: 'swarm', props: PANE })
+  await ui.press({ key: 'c:thr-2' })
+  expect(await rows(ui, /^Codex$/)).toEqual(['Codex        Codex unavailable; restored from the saved summary'])
+  await ui.unmount()
+})

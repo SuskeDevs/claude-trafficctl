@@ -179,6 +179,18 @@ Two skills teach the agents: `trafficctl:codex` (when Codex is worth it, the rev
 
 **When Codex is unavailable.** If `codex --version` fails at session start, the tools are not listed and the view shows Claude agents alone. If Codex is signed out or at a usage limit, the tools answer `unavailable` (with `retry_after` when Codex gives a reset time) and the agents do the work themselves.
 
+## After a restart or resume
+
+When Claude Code restarts a session, or resumes it with `--resume` or `--continue`, or the desktop app reopens it, the view is rebuilt:
+
+- Claude agents come back from the session's history as finished nodes, with their model, title and how they ended. Their transcripts still show in the pane.
+- Codex sessions come back from the summary the bridge saved for each one as it ran: model, effort, tokens, last message, files changed and commands, under `$XDG_STATE_HOME/claude-trafficctl/<session id>`. If the resume brings a new session id, they are found from the start results in the history instead, sessions from before the rename included. `send` continues one: the bridge reattaches its Codex thread.
+- A Codex session you deleted in Codex keeps its saved summary in the detail, but its transcript shows only "Session deleted", and `send` and `stop` on it are refused.
+- An archived one is marked archived. Its transcript stays readable, and `send` is refused until `codex unarchive <thread id>` brings it back. The plugin never archives, unarchives or deletes a Codex thread.
+- Without the Codex CLI the sessions still come back from their summaries, marked unavailable.
+
+With nothing saved and none named in the history, no bridge is started.
+
 ## Settings
 
 | Setting | Default | What it does |

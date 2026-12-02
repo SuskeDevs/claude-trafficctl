@@ -212,7 +212,7 @@ async function start($: EngineInterface, ctx: Ctx, e: Input): Promise<Result> {
   if (settings.warning !== undefined) warnings.push(settings.warning)
   const { task, name = input.worktree, network } = input
   const { model, effort, serviceTier } = settings
-  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, serviceTier, cwd, sandbox, network })
+  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, serviceTier, cwd, sandbox, network, worktree: input.worktree })
   if (!reply.ok) return fromReply(reply)
   const started = (reply.session as Report | undefined)?.session_id
   if (typeof started === 'string') fromDefault.set(started, settings.filled)

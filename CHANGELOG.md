@@ -7,6 +7,7 @@
 - The command is now `/trafficctl`, with `/swarm` kept as an alias that does exactly the same.
 - "use trafficctl" or "use swarm" in a prompt brings the plugin in: both names are in the descriptions of the `trafficctl:codex` skill, the `trafficctl:workstream-manager` agent type and the `start` tool.
 - The bridge's socket and log folders are named `claude-trafficctl`, and Codex is told it works through the trafficctl plugin.
+- After a restart or resume the view is rebuilt. Claude agents come back from the session's history, finished. Codex sessions come back from a summary the bridge now saves for each one (`summary.json`: tokens, last message, files changed, command count, start and end times), or from the start, status and wait results in the history when the session id changed, and `send` continues one by reattaching its thread. A session deleted in Codex keeps its summary but shows "Session deleted" and refuses `send` and `stop`; an archived one is marked and refuses `send` until it is unarchived in Codex; without the Codex CLI they are marked unavailable. A new bridge numbers new sessions past every folder an earlier one left.
 - Includes the 0.1.1 fixes below.
 
 ## 0.1.1

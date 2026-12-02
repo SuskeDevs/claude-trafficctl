@@ -4,8 +4,9 @@ import { addBandHook } from './band'
 import { newGeneration, resume, shutdown } from './bridge-client'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
-import { addGraphHooks, resetGraph, resumeGraph } from './graph'
+import { addGraphHooks, readGraph, resetGraph, resumeGraph } from './graph'
 import { addPaneHooks, resetPane } from './pane'
+import { restoreSession } from './restore'
 import { addToolHooks, onBridgeEvents, onBridgeSnapshot, registerTools } from './tools'
 
 // The plugin's one hooks module.
@@ -19,13 +20,16 @@ export const register: Register = (on, options) => {
     // /trafficctl (alias /swarm), and the manager agent type with the saved Claude default; failures go to the debug log.
     await registerSwarmCommand($)
     await applyClaudeDefault($)
-    // After a reload the graph is still in state; its agent-list poll starts again.
+    // After a reload the graph is still in state; its agent-list poll starts again. A new
+    // process, a restart or a resume, starts with main alone, and the history rebuilds the rest.
     await resumeGraph($)
-    // Off the hook, so a slow /health does not hold the session's start. The
-    // first tool call launches the bridge; this only takes up one already running.
+    const isNew = (await readGraph($)).nodes.length <= 1
+    // Off the hook, so a slow /health does not hold the session's start. The first tool
+    // call launches the bridge; this takes up one already running, or one to restore.
     $.clock.after(0, async () => {
       try {
-        await resume($, onBridgeEvents($), onBridgeSnapshot($))
+        const isUp = await resume($, onBridgeEvents($), onBridgeSnapshot($))
+        if (isNew) await restoreSession($, isUp, onBridgeEvents($), onBridgeSnapshot($))
       } catch (err) {
         $.ui.log(`finding the bridge failed: ${String(err)}`, { to: 'debug' })
       }

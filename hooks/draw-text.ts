@@ -15,6 +15,9 @@ export const STATUS_LABEL: Record<NodeStatus, string> = {
   idle: 'idle', done: 'done', failed: 'failed', stopped: 'stopped',
 }
 
+/** A status and, on a restored Codex root, its mark: `done · deleted` (finding 18). */
+export const statusOf = (n: GraphNode): string => `${STATUS_LABEL[n.status]}${n.mark === undefined ? '' : ` · ${n.mark}`}`
+
 export const KIND_LABEL: Record<NodeKind, string> = {
   main: 'Main session', claude: 'Claude subagent', workflow: 'Workflow agent', codex: 'Codex session', 'codex-sub': 'Codex subagent',
 }
@@ -96,8 +99,9 @@ export function boxLabel(n: Pick<GraphNode, 'label' | 'task'>, max = Infinity): 
 /** A node's model and effort in words, else its role. */
 export const metaOf = (n: GraphNode): string => runOf(n.model, n.effort) || oneLine(n.role ?? '')
 
-/** A box's second line: metaOf, and on main's box "this session" until main's first model request names its model. */
-export const secondLine = (n: GraphNode): string => metaOf(n) || (n.kind === 'main' ? 'this session' : '')
+/** A box's second line: a restored Codex root's mark, metaOf, and on main's box "this session" until main's first model request names its model. */
+export const secondLine = (n: GraphNode): string =>
+  [n.mark, metaOf(n)].filter(Boolean).join(' · ') || (n.kind === 'main' ? 'this session' : '')
 
 /** The graph as the layout orders it (pre-order, main first), each node with its depth and the branch lines before it. */
 export function treeRows(nodes: readonly GraphNode[]): { node: GraphNode; depth: number; prefix: string }[] {
