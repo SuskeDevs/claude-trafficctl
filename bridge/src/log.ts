@@ -2,7 +2,7 @@
 // time. The last 2,000 stay in memory for /events and /wait, and each event of
 // a session is appended to <state dir>/cx-N/events.jsonl, beside the session's
 // summary.json and its final messages.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -52,6 +52,27 @@ export function createLog(stateDir: string, keep = 2000) {
     },
     // A turn's full final message. The report's log_path names the file.
     final: (sessionId: string, turnId: string, text: string): string => write(sessionId, `final-${turnId.replace(/[^\w.-]/g, '_')}.md`, text, false),
+    folder: (sessionId: string): string => join(stateDir, sessionId),
+    // A session folder's events.jsonl, read from its end: the last 512 KB at most, whole lines only.
+    read(folder: string): BridgeEvent[] {
+      try {
+        const file = join(folder, 'events.jsonl')
+        const size = statSync(file).size
+        const tail = Buffer.alloc(Math.min(size, 512 * 1024))
+        const fd = openSync(file, 'r')
+        readSync(fd, tail, 0, tail.length, size - tail.length)
+        closeSync(fd)
+        return tail.toString('utf8').split('\n').slice(size > tail.length ? 1 : 0).flatMap((text) => {
+          try {
+            return [JSON.parse(text) as BridgeEvent]
+          } catch {
+            return []
+          }
+        })
+      } catch {
+        return []
+      }
+    },
     summary: (sessionId: string, summary: object): void => void write(sessionId, 'summary.json', `${JSON.stringify(summary)}\n`, false),
     // What an earlier bridge for this Claude session left: each readable summary.json, and the highest cx-N folder, summary or not.
     saved(): { summaries: unknown[]; highest: number } {

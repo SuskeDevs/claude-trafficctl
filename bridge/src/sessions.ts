@@ -4,7 +4,7 @@
 // Each session's summary is saved as it runs, so a later bridge for the same
 // Claude session restores it (finding 18): finished, its thread resumed on the
 // next send, and marked when Codex has deleted or archived the thread.
-import { isAbsolute } from 'node:path'
+import { basename, dirname, isAbsolute } from 'node:path'
 import { RpcError } from './rpc.ts'
 import type { Client } from './rpc.ts'
 import type { ServerNotificationEnvelope } from './protocol/ServerNotificationEnvelope.d.ts'
@@ -13,6 +13,10 @@ import type {
   FileUpdateChange, SandboxPolicy, Thread, ThreadItem, ThreadListParams, ThreadListResponse, ThreadReadParams, ThreadResumeParams, ThreadStartParams,
   ThreadStartResponse, TokenUsageBreakdown, ThreadUnsubscribeParams, TurnError, TurnInterruptParams, TurnStartParams, TurnStartResponse, TurnStatus, TurnSteerParams, UserInput,
 } from './protocol/v2/index.d.ts'
+
+/** A bridge's own session folder (an absolute path ending in cx-N), else nothing: the restore never reads events from anywhere else. */
+const sessionFolder = (dir: string | null | undefined): string | undefined =>
+  typeof dir === 'string' && isAbsolute(dir) && /^cx-\d+$/.test(basename(dir)) ? dir : undefined
 
 export type SessionState = 'running' | 'needs_approval' | 'needs_answer' | 'completed' | 'failed' | 'interrupted' | 'closed'
 export type Sandbox = 'workspace-write' | 'read-only'
@@ -36,6 +40,7 @@ export type SessionReport = {
 /** summary.json beside a session's events.jsonl: its report, and what a restore needs that the report leaves out. */
 export type SessionSummary = SessionReport & {
   version: 1; service_tier: string | null; worktree: string | null; command_count: number; started_at: string; ended_at: string | null
+  history_dir: string | null // an earlier bridge's folder for this session, whose events.jsonl holds its first turns
 }
 export type StartInput = {
   owner: string; task: string; cwd: string; name?: string; model?: string; effort?: string; sandbox?: Sandbox; network?: boolean; serviceTier?: string; worktree?: string
@@ -89,6 +94,7 @@ type Session = {
   restored?: true // made from a saved summary or a transcript's result, not by start
   quiet?: true // restored, and no turn since: /wait does not hand its old end out again
   mark?: Mark
+  history?: string // the folder an earlier bridge kept this session's events in
 }
 
 function toError(error: TurnError | null | undefined): ErrorInfo {
@@ -108,9 +114,9 @@ function lineCounts({ kind, diff }: FileUpdateChange): { added: number; removed:
   return { added: count('+'), removed: count('-') }
 }
 
-// One line for the graph: the item now running, or the latest progress note.
+// The item now running, or Codex's latest progress note in full: the report keeps its first line, the event up to 500 characters.
 function activityOf(item: ThreadItem, done: boolean): string | undefined {
-  if (item.type === 'agentMessage') return done && item.phase === 'commentary' ? item.text.split('\n')[0] : undefined
+  if (item.type === 'agentMessage') return done && item.phase === 'commentary' ? item.text : undefined
   if (done) return undefined
   if (item.type === 'commandExecution') return `running: ${item.command}`
   if (item.type === 'fileChange') return `editing: ${item.changes.map((change) => change.path).join(', ')}`
@@ -179,7 +185,7 @@ export function createSessions(
 
   function persist(s: Session): void {
     const summary: SessionSummary = {
-      version: 1, ...snapshot(s), service_tier: s.tier, worktree: s.worktree, command_count: s.commandCount,
+      version: 1, ...snapshot(s), service_tier: s.tier, worktree: s.worktree, command_count: s.commandCount, history_dir: s.history ?? null,
       started_at: iso(s.createdAt) as string, ended_at: s.ended ? iso(s.endedAt ?? s.createdAt) : null,
     }
     options.saveSummary?.(s.r.session_id, summary)
@@ -264,10 +270,10 @@ export function createSessions(
   function onItem(s: Session, { threadId, turnId, item }: { threadId: string; turnId: string; item: ThreadItem }, done: boolean): void {
     const root = threadId === s.r.thread_id
     if (root && turnId !== s.r.turn_id) return // left over from an earlier turn
-    const activity = activityOf(item, done)?.slice(0, 120)
+    const activity = activityOf(item, done)
     if (activity !== undefined) {
-      s.r.last_activity = activity
-      emit(s, 'activity', { thread_id: threadId, text: activity })
+      s.r.last_activity = activity.split('\n')[0]!.slice(0, 120)
+      emit(s, 'activity', { thread_id: threadId, text: activity.slice(0, 500) })
     }
     if (item.type === 'collabAgentToolCall' && root) {
       s.collabs[done ? 'delete' : 'add'](item.id)
@@ -496,6 +502,7 @@ export function createSessions(
       finalAnswer: saved.final_message ?? null, lastMessage: null, window: t?.context_window || null, files: new Map((saved.files_changed ?? []).map((f) => [f.path, f])),
       subs: new Map(subs), flags: new Map(), usage: new Map(used ? [[threadId, used]] : []), collabs: new Set(),
       tier: saved.service_tier ?? null, worktree: saved.worktree ?? null, commandCount: saved.command_count ?? r.commands.length, mark: saved.mark,
+      history: sessionFolder(saved.history_dir ?? (r.log_path === null ? undefined : dirname(r.log_path))),
     }
     sessions.set(id, s)
     for (const thread of [threadId, ...s.subs.keys()]) byThread.set(thread, s)
@@ -534,6 +541,7 @@ export function createSessions(
       for (const s of ids.map((id) => sessions.get(id))) if (s?.restored === true && (s.mark === undefined || s.mark === 'unavailable')) setMark(s, 'unavailable')
     },
     quiet: (id: string): boolean => sessions.get(id)?.quiet === true,
+    history: (id: string): string | undefined => sessions.get(id)?.history,
     restoredIds: (): string[] => [...sessions.values()].filter((s) => s.restored === true).map((s) => s.r.session_id),
     steerThread,
     stop,

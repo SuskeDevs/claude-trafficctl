@@ -162,6 +162,21 @@ export function createHttp(bridge) {
             const events = log.after(after);
             return { events, next: events.at(-1)?.seq ?? log.seq() };
         },
+        // What Codex said and did, for the pane: the session's activity events in order, those an earlier
+        // bridge kept first, the last `last` of them, each marked with the Codex subagent it came from.
+        'GET /sessions/:id/activity': async (_body, query, _signal, id) => {
+            const r = report(id);
+            const last = Math.min(Math.max(Math.trunc(Number(query.last ?? 50)) || 50, 1), 500);
+            const [own, earlier] = [log.folder(id), sessions.history(id)];
+            const events = [...(earlier === undefined || earlier === own ? [] : log.read(earlier)), ...log.read(own)];
+            const names = new Map(r.subagents.map((sub) => [sub.thread_id, sub.nickname]));
+            for (const e of events)
+                if (e.type === 'thread.started')
+                    names.set(String(e.thread_id), typeof e.nickname === 'string' ? e.nickname : null);
+            const lines = events.filter((e) => e.type === 'activity' && typeof e.text === 'string').slice(-last)
+                .map((e) => ({ at: e.at, text: e.text, from: e.thread_id === r.thread_id ? null : names.get(String(e.thread_id)) ?? 'subagent' }));
+            return { lines };
+        },
         // What a reloaded plugin needs to redraw the graph; its /events loop goes on after seq.
         'GET /snapshot': async () => ({
             version: bridge.version, pid: process.pid, codex: bridge.codex(), seq: log.seq(), sessions: sessions.list(),
@@ -174,7 +189,7 @@ export function createHttp(bridge) {
     };
     async function handle(req, res) {
         const url = new URL(req.url ?? '/', 'http://bridge');
-        const match = /^\/(sessions|approvals)\/([^/]+)\/(send|stop|answer)$/.exec(url.pathname);
+        const match = /^\/(sessions|approvals)\/([^/]+)\/(send|stop|answer|activity)$/.exec(url.pathname);
         const key = `${req.method ?? 'GET'} ${match ? `/${match[1]}/:id/${match[3]}` : url.pathname}`;
         const hungUp = new AbortController();
         res.on('close', () => hungUp.abort());

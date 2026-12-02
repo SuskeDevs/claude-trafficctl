@@ -239,3 +239,34 @@ test('at restore a thread Codex deleted or archived is marked and refused; with 
     await c.call('POST', '/shutdown', { interrupt: true });
     assert.ok(await gone(c.pid), 'the third bridge exited');
 });
+test('/activity lists what Codex said and did, an earlier bridge\'s events first, the last N, with subagent lines marked', async (t) => {
+    const dir = folder(t);
+    // Shapes from a real run: the root's notes and commands, and a subagent's, kept by a bridge under an earlier session.
+    const earlier = join(dir, 'earlier', 'cx-3');
+    mkdirSync(earlier, { recursive: true });
+    const at = (n) => `2026-12-02T00:08:${String(40 + n).padStart(2, '0')}.000Z`;
+    const events = [
+        { type: 'session.started', thread_id: 'thr-root', name: 'roman' },
+        { type: 'activity', thread_id: 'thr-root', text: 'I\u2019ll read the repo\u2019s style examples, then write the implementation while one subagent writes the tests.' },
+        { type: 'thread.started', thread_id: 'thr-sub', parent_thread_id: 'thr-root', nickname: 'roman_tests' },
+        { type: 'activity', thread_id: 'thr-root', text: "running: /bin/bash -lc 'git status --short'" },
+        { type: 'activity', thread_id: 'thr-sub', text: 'I\u2019ll use the contract and the existing test style to write the Roman numeral tests.' },
+        { type: 'activity', thread_id: 'thr-sub', text: 'editing: /home/u/toy/test/roman.test.js' },
+        { type: 'activity', thread_id: 'thr-root', text: 'subagents: wait' },
+        { type: 'tokens', thread_id: 'thr-root', total: 100 },
+    ].map((e, i) => JSON.stringify({ seq: i + 1, at: at(i), session_id: 'cx-3', ...e }));
+    writeFileSync(join(earlier, 'events.jsonl'), `${events.join('\n')}\n`);
+    writeFileSync(join(earlier, 'final-t1.md'), 'Roman numerals done.');
+    const b = launch(t, {}, dir);
+    const found = { session_id: 'cx-3', thread_id: 'thr-root', owner: 'a-1', name: 'roman', state: 'completed', log_path: join(earlier, 'final-t1.md') };
+    assert.deepEqual((await b.call('POST', '/restore', { sessions: [found] })).restored, ['cx-1']);
+    const all = await b.call('GET', '/sessions/cx-1/activity');
+    assert.deepEqual(all.lines.map((l) => [l.from, l.text.slice(0, 12)]), [
+        [null, 'I\u2019ll read th'], [null, 'running: /bi'], ['roman_tests', 'I\u2019ll use the'], ['roman_tests', 'editing: /ho'], [null, 'subagents: w'],
+    ]);
+    assert.deepEqual([all.lines[0].at, (await b.call('GET', '/sessions/cx-1/activity?last=2')).lines.map((l) => l.text)], [at(1), ['editing: /home/u/toy/test/roman.test.js', 'subagents: wait']]);
+    assert.equal(JSON.parse(b.file('cx-1', 'summary.json')).history_dir, earlier);
+    assert.equal((await b.call('GET', '/sessions/cx-9/activity')).error, 'not_found');
+    await b.call('POST', '/shutdown', { interrupt: true });
+    assert.ok(await gone(b.pid), 'the bridge exited');
+});

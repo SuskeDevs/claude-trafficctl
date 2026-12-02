@@ -4,8 +4,10 @@
 // Each session's summary is saved as it runs, so a later bridge for the same
 // Claude session restores it (finding 18): finished, its thread resumed on the
 // next send, and marked when Codex has deleted or archived the thread.
-import { isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
 import { RpcError } from './rpc.js';
+/** A bridge's own session folder (an absolute path ending in cx-N), else nothing: the restore never reads events from anywhere else. */
+const sessionFolder = (dir) => typeof dir === 'string' && isAbsolute(dir) && /^cx-\d+$/.test(basename(dir)) ? dir : undefined;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const FALLBACK = { project_doc_fallback_filenames: ['CLAUDE.md'] };
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -42,10 +44,10 @@ function lineCounts({ kind, diff }) {
     const count = (sign) => lines.filter((line) => line.startsWith(sign) && !line.startsWith(sign.repeat(3))).length;
     return { added: count('+'), removed: count('-') };
 }
-// One line for the graph: the item now running, or the latest progress note.
+// The item now running, or Codex's latest progress note in full: the report keeps its first line, the event up to 500 characters.
 function activityOf(item, done) {
     if (item.type === 'agentMessage')
-        return done && item.phase === 'commentary' ? item.text.split('\n')[0] : undefined;
+        return done && item.phase === 'commentary' ? item.text : undefined;
     if (done)
         return undefined;
     if (item.type === 'commandExecution')
@@ -99,7 +101,7 @@ export function createSessions(client, options) {
     }
     function persist(s) {
         const summary = {
-            version: 1, ...snapshot(s), service_tier: s.tier, worktree: s.worktree, command_count: s.commandCount,
+            version: 1, ...snapshot(s), service_tier: s.tier, worktree: s.worktree, command_count: s.commandCount, history_dir: s.history ?? null,
             started_at: iso(s.createdAt), ended_at: s.ended ? iso(s.endedAt ?? s.createdAt) : null,
         };
         options.saveSummary?.(s.r.session_id, summary);
@@ -184,10 +186,10 @@ export function createSessions(client, options) {
         const root = threadId === s.r.thread_id;
         if (root && turnId !== s.r.turn_id)
             return; // left over from an earlier turn
-        const activity = activityOf(item, done)?.slice(0, 120);
+        const activity = activityOf(item, done);
         if (activity !== undefined) {
-            s.r.last_activity = activity;
-            emit(s, 'activity', { thread_id: threadId, text: activity });
+            s.r.last_activity = activity.split('\n')[0].slice(0, 120);
+            emit(s, 'activity', { thread_id: threadId, text: activity.slice(0, 500) });
         }
         if (item.type === 'collabAgentToolCall' && root) {
             s.collabs[done ? 'delete' : 'add'](item.id);
@@ -446,6 +448,7 @@ export function createSessions(client, options) {
             finalAnswer: saved.final_message ?? null, lastMessage: null, window: t?.context_window || null, files: new Map((saved.files_changed ?? []).map((f) => [f.path, f])),
             subs: new Map(subs), flags: new Map(), usage: new Map(used ? [[threadId, used]] : []), collabs: new Set(),
             tier: saved.service_tier ?? null, worktree: saved.worktree ?? null, commandCount: saved.command_count ?? r.commands.length, mark: saved.mark,
+            history: sessionFolder(saved.history_dir ?? (r.log_path === null ? undefined : dirname(r.log_path))),
         };
         sessions.set(id, s);
         for (const thread of [threadId, ...s.subs.keys()])
@@ -489,6 +492,7 @@ export function createSessions(client, options) {
                     setMark(s, 'unavailable');
         },
         quiet: (id) => sessions.get(id)?.quiet === true,
+        history: (id) => sessions.get(id)?.history,
         restoredIds: () => [...sessions.values()].filter((s) => s.restored === true).map((s) => s.r.session_id),
         steerThread,
         stop,

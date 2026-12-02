@@ -86,7 +86,7 @@ test('a plain turn reduces into a completed report', async (t) => {
     { path: '/work/repo/b.txt', kind: { type: 'add' }, diff: 'one\ntwo\n' },
   ]
   await note('item/completed', onRoot({ type: 'fileChange', id: 'f1', status: 'completed', changes }))
-  await note('item/completed', onRoot(message('Looking around\nin src', 'commentary')))
+  await note('item/completed', onRoot(message(`Looking around\nin src ${'y'.repeat(600)}`, 'commentary')))
   const used = { totalTokens: 120, inputTokens: 100, cachedInputTokens: 40, cacheWriteInputTokens: 0, outputTokens: 20, reasoningOutputTokens: 5 }
   await note('thread/tokenUsage/updated', { threadId: 'thr-1', turnId: 'turn-1', tokenUsage: { total: used, last: used, modelContextWindow: 400_000 } })
   await note('item/completed', onRoot(message('x'.repeat(12_500))))
@@ -100,6 +100,8 @@ test('a plain turn reduces into a completed report', async (t) => {
   assert.deepEqual([report?.duration_s, report?.last_activity, report?.error], [42, 'Looking around', null])
   const types = ['session.started', 'turn.started', 'thread.status', 'thread.status', 'activity', 'activity', 'tokens', 'turn.completed']
   assert.deepEqual(events.map((event) => event.type), types)
+  // The event keeps Codex's note whole, up to 500 characters; the report its first line.
+  assert.deepEqual(events.filter((e) => e.type === 'activity').map((e) => String(e.text)), ['running: npm test', `Looking around\nin src ${'y'.repeat(478)}`])
 })
 
 test('two subagents join the root session, their approvals name it, and they hold off the inferred end', async (t) => {
