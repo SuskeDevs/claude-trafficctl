@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { createClient } from '../src/rpc.ts'
 import { createSessions } from '../src/sessions.ts'
-import type { SessionEvent, Sessions, StartInput } from '../src/sessions.ts'
+import type { SessionEvent, Sessions, SessionSummary, StartInput } from '../src/sessions.ts'
 import type { ServerNotificationEnvelope } from '../src/protocol/ServerNotificationEnvelope.d.ts'
 
 const fake = fileURLToPath(new URL('./fake-app-server.js', import.meta.url))
@@ -17,7 +17,7 @@ const ended = (id: string, status = 'completed', error: object | null = null) =>
 const code = (expected: string) => (error: unknown) => (error as { code?: string }).code === expected
 
 // A session manager on a fresh fake app-server, where ids start at thr-1 and turn-1.
-function setup(t: TestContext) {
+function setup(t: TestContext, more: Partial<Parameters<typeof createSessions>[1]> = {}) {
   const events: SessionEvent[] = []
   const asked: (string | undefined)[] = []
   const clock = { now: 1_000 }
@@ -34,6 +34,7 @@ function setup(t: TestContext) {
       asked.push(sessionId)
       client.respond(request.id, { decision: 'decline' })
     },
+    ...more,
   })
   t.after(() => client.close(200))
   const note = (method: string, params: object) => client.request('fake/notify', { method, params })
@@ -303,4 +304,44 @@ test('an app-server exit fails the running session, and a later send resumes its
   const settings = { cwd: '/work/repo', model: 'gpt-fake', approvalPolicy: 'on-request', sandbox: 'workspace-write', config: { project_doc_fallback_filenames: ['CLAUDE.md'] } }
   assert.deepEqual(messages[0]?.params, { threadId: 'thr-1', excludeTurns: true, ...settings })
   assert.deepEqual([sessions.report('cx-1')?.state, sessions.report('cx-1')?.error], ['running', null])
+})
+
+test('restored sessions keep their cx-N or take the next, take marks from Codex at a check, live or on send, and resume their thread', async (t) => {
+  const saved = new Map<string, SessionSummary>()
+  const { sessions, events, sent, note, client } = setup(t, { firstNumber: 4, saveSummary: (id, summary) => void saved.set(id, summary) })
+  const tokens = { input: 100, cached_input: 40, output: 20, reasoning: 5, total: 120, context_window: 400_000 }
+  const old = { session_id: 'cx-2', thread_id: 'thr-old', name: 'old', owner: 'a-1', state: 'running' as const, final_message: 'Earlier.', tokens, duration_s: 30 }
+  assert.deepEqual([sessions.restore(old, true), sessions.restore({ ...old, session_id: 'cx-9' }, true)], ['cx-2', undefined]) // a known thread is left
+  assert.deepEqual([sessions.restore({ thread_id: 'thr-gone', session_id: 'cx-2' }, true), sessions.restore({ thread_id: 'thr-arch' }, false)], ['cx-4', 'cx-5'])
+  const report = sessions.report('cx-2')
+  assert.deepEqual([report?.state, report?.owner, report?.final_message, report?.tokens, report?.duration_s], ['interrupted', 'a-1', 'Earlier.', tokens, 30])
+  assert.equal((await sessions.start(task)).session_id, 'cx-6')
+
+  await client.request('fake/threads', { deleted: ['thr-gone'], archived: ['thr-arch'] })
+  await sessions.check(['cx-2', 'cx-4', 'cx-5'])
+  assert.deepEqual(['cx-2', 'cx-4', 'cx-5'].map((id) => sessions.report(id)?.mark), [undefined, 'deleted', 'archived'])
+  await assert.rejects(sessions.send('cx-4', { message: 'hi' }), (error: Error & { code?: string }) => error.code === 'deleted' && error.message === 'Session deleted')
+  await assert.rejects(sessions.stop('cx-4'), code('deleted'))
+  await assert.rejects(sessions.send('cx-5', { message: 'hi' }), (error: Error) => code('archived')(error) && /`codex unarchive thr-arch`/.test(error.message))
+
+  // A live thread/unarchived clears the mark, and the next send resumes the thread before its turn.
+  await client.request('fake/threads', { deleted: ['thr-gone'] })
+  await note('thread/unarchived', { threadId: 'thr-arch' })
+  await sleep(50)
+  assert.equal(sessions.report('cx-5')?.mark, undefined)
+  assert.deepEqual(await sessions.send('cx-5', { message: 'Again.' }), { delivered: 'new_turn', turn_id: 'turn-2' })
+  assert.deepEqual([(await sent('thread/resume')).map((p) => p.threadId), sessions.report('cx-5')?.state], [['thr-arch'], 'running'])
+  // Archived since the check: the resume says so. A live thread/deleted ends a running turn.
+  await client.request('fake/threads', { archived: ['thr-old'] })
+  await assert.rejects(sessions.send('cx-2', { message: 'x' }), code('archived'))
+  await note('thread/archived', { threadId: 'thr-arch' })
+  await note('thread/deleted', { threadId: 'thr-1' })
+  await sleep(50)
+  assert.deepEqual(['cx-2', 'cx-5', 'cx-6'].map((id) => sessions.report(id)?.mark), ['archived', 'archived', 'deleted'])
+  assert.equal(sessions.report('cx-6')?.state, 'interrupted')
+  assert.deepEqual(events.filter((e) => e.type === 'session.marked').map((e) => [e.session_id, e.mark]),
+    [['cx-4', 'deleted'], ['cx-5', 'archived'], ['cx-5', null], ['cx-2', 'archived'], ['cx-5', 'archived'], ['cx-6', 'deleted']])
+  const summary = saved.get('cx-6')
+  assert.deepEqual([summary?.version, summary?.thread_id, summary?.mark, summary?.state, summary?.command_count, summary?.ended_at !== null], [1, 'thr-1', 'deleted', 'interrupted', 0, true])
+  assert.equal(saved.get('cx-4')?.mark, 'deleted')
 })

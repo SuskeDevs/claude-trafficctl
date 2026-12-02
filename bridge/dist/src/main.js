@@ -56,6 +56,7 @@ async function run() {
     writeFileSync(pidFile, `${process.pid}\n`);
     line(`bridge ${version} for Claude session ${session}, pid ${process.pid}`);
     const log = createLog(stateDir);
+    const saved = log.saved();
     // CODEX_SWARM_CODEX, a JSON list, replaces the command; the tests point it at a fake.
     const argv = JSON.parse(process.env.CODEX_SWARM_CODEX ?? 'null') ?? ['codex', 'app-server', '--listen', 'stdio://'];
     let client;
@@ -75,8 +76,10 @@ async function run() {
         respondError: (id, code, text) => client?.respondError(id, code, text),
     }, {
         emit: log.append, saveFinal: log.final, onServerRequest: (request, sessionId) => void approvals.open(request, sessionId),
-        onStopped: (sessionId) => approvals.cancelSession(sessionId),
+        onStopped: (sessionId) => approvals.cancelSession(sessionId), saveSummary: log.summary, firstNumber: saved.highest + 1,
     });
+    for (const summary of saved.summaries)
+        sessions.restore(summary, true);
     // A denial's reason is steered into the session's running root turn, or a subagent's own turn
     // when the request came from one. Both write turn/steer before their first await, which approvals.answer counts on.
     const approvals = createApprovals({
@@ -161,6 +164,19 @@ async function run() {
         } while (cursor !== null && found.length < 1000);
         return found;
     }
+    // Finding 18: restored sessions are checked against Codex, which starts the app-server; with
+    // none restored nothing starts it for this. When it cannot start they are marked unavailable.
+    async function checkRestored(ids) {
+        if (ids.length === 0)
+            return;
+        await ensure(false);
+        if (client === undefined)
+            return sessions.unavailable(ids);
+        await sessions.check(ids).catch((error) => {
+            line(`checking the restored sessions failed: ${message(error)}`);
+            sessions.unavailable(ids);
+        });
+    }
     // Plan 7.3: no /events poll for 30 minutes with turns running means Claude Code
     // is gone, so the turns are interrupted; 15 minutes with nothing running is idle.
     const [idleMs, orphanMs] = [Number(process.env.CODEX_SWARM_IDLE_MS ?? 900_000), Number(process.env.CODEX_SWARM_ORPHAN_MS ?? 1_800_000)];
@@ -189,9 +205,10 @@ async function run() {
         });
     }
     const server = createHttp({
-        version, log, sessions, approvals, ensure, shutdown, models, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
+        version, log, sessions, approvals, ensure, shutdown, models, checkRestored, codex: () => codex, codexVersion: () => codexVersion, polled: () => { polledAt = Date.now(); },
     });
     await new Promise((resolve, reject) => server.once('error', reject).listen(socket, () => resolve(undefined)));
+    void checkRestored(sessions.restoredIds());
     for (const signal of ['SIGTERM', 'SIGINT'])
         process.on(signal, () => shutdown(true, signal));
 }

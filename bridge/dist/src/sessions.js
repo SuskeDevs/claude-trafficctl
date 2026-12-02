@@ -1,11 +1,17 @@
 // Codex sessions: one root thread opened by start, the threads Codex spawns
 // under it, and their turns. Notifications are reduced into a SessionReport
 // (plan 8.1) and the events of plan 7.2. Server requests go to a hook (slice 5).
+// Each session's summary is saved as it runs, so a later bridge for the same
+// Claude session restores it (finding 18): finished, its thread resumed on the
+// next send, and marked when Codex has deleted or archived the thread.
 import { isAbsolute } from 'node:path';
 import { RpcError } from './rpc.js';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const FALLBACK = { project_doc_fallback_filenames: ['CLAUDE.md'] };
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
+export const DELETED = 'Session deleted';
+const archivedNote = (threadId) => `Session archived in Codex. Run \`codex unarchive ${threadId}\` to bring it back, then send again.`;
+const iso = (ms) => (ms === undefined ? null : new Date(ms).toISOString());
 // developerInstructions on every thread (decision 27 b). The report is the
 // five-part report the codex-brief skill asks for (skills/codex-brief).
 export const WORKING_RULES = `You are working for a Claude Code agent, your reviewer, through the trafficctl plugin.
@@ -62,6 +68,7 @@ function spawnedFrom(thread) {
 export function createSessions(client, options) {
     const now = options.now ?? Date.now;
     const sessions = new Map();
+    let next = options.firstNumber ?? 1;
     // The allow-list (decision 20): roots opened by start and the threads spawned from them.
     const byThread = new Map();
     const subTurns = new Map(); // a subagent's thread id to its latest turn id, so stop can interrupt it
@@ -87,8 +94,22 @@ export function createSessions(client, options) {
         return {
             ...s.r, tokens, files_changed: [...s.files.values()], subagents: [...s.subs.values()].map((sub) => ({ ...sub })),
             final_message: message?.slice(0, 12_000) ?? null, final_message_truncated: (message?.length ?? 0) > 12_000,
-            duration_s: Math.round(((s.endedAt ?? now()) - s.turnStartedAt) / 1000),
+            duration_s: Math.round(((s.endedAt ?? now()) - s.turnStartedAt) / 1000), ...(s.mark === undefined ? {} : { mark: s.mark }),
         };
+    }
+    function persist(s) {
+        const summary = {
+            version: 1, ...snapshot(s), service_tier: s.tier, worktree: s.worktree, command_count: s.commandCount,
+            started_at: iso(s.createdAt), ended_at: s.ended ? iso(s.endedAt ?? s.createdAt) : null,
+        };
+        options.saveSummary?.(s.r.session_id, summary);
+    }
+    function setMark(s, mark) {
+        if (s.mark === mark)
+            return;
+        s.mark = mark;
+        emit(s, 'session.marked', { thread_id: s.r.thread_id, mark: mark ?? null });
+        persist(s);
     }
     // On every turn: a thread-level sandbox alone left the network on in 0.171 (plan 4.4).
     const policy = ({ r }) => r.sandbox === 'read-only'
@@ -115,6 +136,7 @@ export function createSessions(client, options) {
         if (text !== null && s.r.turn_id !== null)
             s.r.log_path = options.saveFinal?.(s.r.session_id, s.r.turn_id, text) ?? null;
         emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error });
+        persist(s);
     }
     // A subagent's turn that stop interrupted ends once, as the root's does.
     function endSub(s, threadId, turnId) {
@@ -188,6 +210,7 @@ export function createSessions(client, options) {
         }
         else if (done && item.type === 'commandExecution' && item.status !== 'declined') {
             s.r.commands = [...s.r.commands, { command: item.command, exit_code: item.exitCode }].slice(-20);
+            s.commandCount += 1;
         }
     }
     function reduce(s, n) {
@@ -231,6 +254,17 @@ export function createSessions(client, options) {
             if (threadId === s.r.thread_id)
                 s.window = tokenUsage.modelContextWindow ?? s.window;
             emit(s, 'tokens', { thread_id: threadId, total: tokenUsage.total.totalTokens, context_window: tokenUsage.modelContextWindow });
+            persist(s);
+        }
+        else if (n.method === 'thread/archived' || n.method === 'thread/unarchived' || n.method === 'thread/deleted') {
+            if (n.params.threadId !== s.r.thread_id)
+                return;
+            if (n.method === 'thread/deleted' && !s.ended)
+                end(s, 'interrupted', null);
+            if (n.method !== 'thread/unarchived')
+                setMark(s, n.method === 'thread/deleted' ? 'deleted' : 'archived');
+            else if (s.mark === 'archived')
+                setMark(s, undefined);
         }
     }
     // The session's notifications are held until turn/start answers with the new
@@ -241,10 +275,11 @@ export function createSessions(client, options) {
         try {
             const { turn } = await client.request('turn/start', params);
             Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], log_path: null, model: model ?? s.r.model, effort: effort ?? s.r.effort });
-            Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined });
+            Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined, quiet: undefined });
             s.files.clear();
             s.collabs.clear();
             emit(s, 'turn.started', { thread_id: s.r.thread_id, turn_id: turn.id });
+            persist(s);
             if (turn.status !== 'inProgress')
                 end(s, turn.status, toError(turn.error));
         }
@@ -267,18 +302,20 @@ export function createSessions(client, options) {
         };
         const response = await client.request('thread/start', params);
         const r = {
-            session_id: `cx-${sessions.size + 1}`, thread_id: response.thread.id, name: input.name ?? null, owner: input.owner, state: 'running',
+            session_id: `cx-${next++}`, thread_id: response.thread.id, name: input.name ?? null, owner: input.owner, state: 'running',
             model: response.model, effort: input.effort ?? response.reasoningEffort, cwd: input.cwd, sandbox, network: input.network ?? false,
             turn_id: null, log_path: null, commands: [], error: null, last_activity: null,
         };
         const s = {
             r, ended: true, turnStartedAt: now(), finalAnswer: null, lastMessage: null, window: null,
             files: new Map(), subs: new Map(), flags: new Map(), usage: new Map(), collabs: new Set(),
+            createdAt: now(), tier: input.serviceTier ?? null, worktree: input.worktree ?? null, commandCount: 0,
         };
         sessions.set(r.session_id, s);
         byThread.set(r.thread_id, s);
         const { thread_id, owner, name, model, effort, cwd, network } = r;
         emit(s, 'session.started', { thread_id, owner, name, model, effort, cwd, sandbox, network });
+        persist(s);
         await startTurn(s, input.task, undefined, input.effort).catch((error) => {
             Object.assign(r, { state: 'failed', error: { kind: 'turn_start_failed', message: String(error) } });
             throw error;
@@ -287,7 +324,16 @@ export function createSessions(client, options) {
     }
     // auto and steer steer a running turn; a server error on the steer means the
     // turn ended meanwhile, so a new turn starts instead.
+    // Deleted refuses send and stop; archived refuses send, until Codex unarchives the thread.
+    function guard(id, sending) {
+        const s = get(id);
+        if (s.mark === 'deleted')
+            throw fail('deleted', DELETED);
+        if (sending && s.mark === 'archived')
+            throw fail('archived', archivedNote(s.r.thread_id));
+    }
     async function send(id, input) {
+        guard(id, true);
         const s = get(id);
         const running = !s.ended;
         if (s.r.state === 'closed')
@@ -315,9 +361,19 @@ export function createSessions(client, options) {
             // The new app-server loads the thread from disk. The thread's settings go again, since
             // a resume takes the rest from Codex's own config.
             const { thread_id: threadId, cwd, model, sandbox } = s.r;
-            const params = { threadId, excludeTurns: true, cwd, model, approvalPolicy: 'on-request', sandbox, config: FALLBACK };
-            await client.request('thread/resume', params);
+            const params = { threadId, excludeTurns: true, cwd: cwd || undefined, model, approvalPolicy: 'on-request', sandbox, config: FALLBACK };
+            await client.request('thread/resume', params).catch((error) => {
+                const said = isServerError(error) ? error.message : '';
+                if (/archived/i.test(said))
+                    setMark(s, 'archived');
+                else if (/no rollout found/i.test(said))
+                    setMark(s, 'deleted');
+                if (s.mark === 'archived' || s.mark === 'deleted')
+                    guard(id, true);
+                throw error;
+            });
             s.resume = undefined;
+            setMark(s, undefined); // a thread Codex could not be asked about at restore is back
         }
         await startTurn(s, input.message, input.model, input.effort);
         return { delivered: 'new_turn', turn_id: s.r.turn_id };
@@ -334,6 +390,7 @@ export function createSessions(client, options) {
     // threads for send. close also unsubscribes every thread of the session and takes them off
     // the allow-list. Codex does not pass the root's interrupt or unsubscribe on to its subagents (plan 4.5 row 15).
     async function stop(id, mode = 'interrupt') {
+        guard(id, false);
         const s = get(id);
         // A server error means nothing was left to stop. A close goes ahead whatever fails.
         const settle = (error) => {
@@ -356,13 +413,83 @@ export function createSessions(client, options) {
                 if (owner === s)
                     byThread.delete(threadId);
             emit(s, 'session.closed');
+            persist(s);
         }
         options.onStopped?.(id);
         return s.r.state;
     }
+    /**
+     * A session saved by an earlier bridge (its summary.json, keeping its cx-N) or
+     * found in the transcript (a start, status or wait result, under a new cx-N):
+     * finished, since its turn went with the old app-server, and resumed on its
+     * next send. A thread already known is left as it is. Returns the new id.
+     */
+    function restore(saved, keepId) {
+        const threadId = saved.thread_id;
+        if (typeof threadId !== 'string' || threadId === '' || byThread.has(threadId))
+            return undefined;
+        const number = /^cx-(\d+)$/.exec(String(saved.session_id))?.[1];
+        const id = keepId && number !== undefined && !sessions.has(`cx-${number}`) ? `cx-${number}` : `cx-${next}`;
+        next = Math.max(next, Number(id.slice(3)) + 1);
+        const cut = (state) => state === 'running' || state?.startsWith('needs_') === true;
+        const r = {
+            session_id: id, thread_id: threadId, name: saved.name ?? null, owner: saved.owner ?? 'main', state: cut(saved.state) ? 'interrupted' : saved.state ?? 'completed',
+            model: saved.model ?? null, effort: saved.effort ?? null, cwd: saved.cwd ?? '', sandbox: saved.sandbox ?? 'workspace-write', network: saved.network ?? false,
+            turn_id: saved.turn_id ?? null, log_path: saved.log_path ?? null, error: saved.error ?? null, commands: saved.commands ?? [], last_activity: null,
+        };
+        const endedAt = Date.parse(saved.ended_at ?? '') || now();
+        const t = saved.tokens;
+        const used = t && { totalTokens: t.total, inputTokens: t.input, cachedInputTokens: t.cached_input, cacheWriteInputTokens: 0, outputTokens: t.output, reasoningOutputTokens: t.reasoning };
+        const subs = (saved.subagents ?? []).map((sub) => [sub.thread_id, { ...sub, state: cut(sub.state) ? 'interrupted' : sub.state }]);
+        const s = {
+            r, ended: true, resume: true, restored: true, quiet: true, endedAt, turnStartedAt: endedAt - (saved.duration_s ?? 0) * 1000, createdAt: Date.parse(saved.started_at ?? '') || endedAt,
+            finalAnswer: saved.final_message ?? null, lastMessage: null, window: t?.context_window || null, files: new Map((saved.files_changed ?? []).map((f) => [f.path, f])),
+            subs: new Map(subs), flags: new Map(), usage: new Map(used ? [[threadId, used]] : []), collabs: new Set(),
+            tier: saved.service_tier ?? null, worktree: saved.worktree ?? null, commandCount: saved.command_count ?? r.commands.length, mark: saved.mark,
+        };
+        sessions.set(id, s);
+        for (const thread of [threadId, ...s.subs.keys()])
+            byThread.set(thread, s);
+        persist(s);
+        return id;
+    }
+    /** Restored sessions asked of Codex: a thread it no longer has (thread/read fails) is deleted, one it lists as archived is archived. */
+    async function check(ids) {
+        const todo = ids.map((id) => sessions.get(id)).filter((s) => s?.restored === true && s.mark !== 'deleted');
+        for (const s of todo) {
+            const params = { threadId: s.r.thread_id, includeTurns: false };
+            const found = await client.request('thread/read', params).then(() => true, (error) => {
+                if (!isServerError(error))
+                    throw error;
+                return false;
+            });
+            if (!found)
+                setMark(s, 'deleted');
+        }
+        const left = todo.filter((s) => s.mark !== 'deleted');
+        const archived = new Set();
+        for (let i = 0; i < left.length; i += 100) {
+            const params = { includedThreadIds: left.slice(i, i + 100).map((s) => s.r.thread_id), archived: true, limit: 100 };
+            for (const thread of (await client.request('thread/list', params)).data)
+                archived.add(thread.id);
+        }
+        for (const s of left)
+            setMark(s, archived.has(s.r.thread_id) ? 'archived' : undefined);
+    }
     return {
         start,
         send,
+        guard,
+        restore,
+        check,
+        /** Codex would not start: restored sessions not known to be deleted or archived are marked unavailable. */
+        unavailable(ids) {
+            for (const s of ids.map((id) => sessions.get(id)))
+                if (s?.restored === true && (s.mark === undefined || s.mark === 'unavailable'))
+                    setMark(s, 'unavailable');
+        },
+        quiet: (id) => sessions.get(id)?.quiet === true,
+        restoredIds: () => [...sessions.values()].filter((s) => s.restored === true).map((s) => s.r.session_id),
         steerThread,
         stop,
         report: (id) => {
@@ -376,6 +503,7 @@ export function createSessions(client, options) {
             for (const s of moved) {
                 s.r.owner = to;
                 emit(s, 'session.owner', { from, to });
+                persist(s);
             }
             return moved.map((s) => s.r.session_id);
         },

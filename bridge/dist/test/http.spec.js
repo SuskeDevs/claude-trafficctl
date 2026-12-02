@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -31,8 +31,7 @@ function folder(t) {
 }
 // Launches a bridge on the fake app-server, as the plugin will. Whatever a test
 // leaves running is killed by PID afterwards.
-function launch(t, env = {}) {
-    const dir = folder(t);
+function launch(t, env = {}, dir = folder(t)) {
     const [socket, stateDir] = [join(dir, 'run', 'b.sock'), join(dir, 'state')];
     const out = execFileSync(process.execPath, [launcher, '--socket', socket, '--session', 'test', '--state-dir', stateDir], {
         encoding: 'utf8', timeout: 10_000, env: { ...process.env, CODEX_SWARM_CODEX: JSON.stringify([process.execPath, fake]), ...env },
@@ -176,4 +175,67 @@ test('the launcher exits 1 with the last log lines when the bridge cannot start'
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /did not start \(code 1\)[^]*usage: main\.js --socket S --session ID --state-dir D/);
+});
+// Polls GET /status until every session listed has the mark given, or 5 s pass.
+async function marked(b, marks) {
+    for (const end = Date.now() + 5000;; await sleep(50)) {
+        const sessions = (await b.call('GET', '/status?all=true')).sessions;
+        const fits = Object.entries(marks).every(([id, mark]) => (sessions.find((r) => r.session_id === id)?.mark ?? null) === mark);
+        if (fits || Date.now() > end)
+            return sessions;
+    }
+}
+test('a new bridge on the same state folder restores its sessions, numbers new ones past every cx-N folder, and resumes a thread on send', async (t) => {
+    const dir = folder(t);
+    const a = launch(t, {}, dir);
+    await a.call('POST', '/sessions', { owner: 'main', task: 'finish:All done.', cwd: '/work/repo', worktree: 'fix-a', serviceTier: 'fast' });
+    assert.equal((await a.call('GET', '/wait?owner=main&ids=cx-1&timeout=5')).reason, 'completed');
+    const summary = JSON.parse(a.file('cx-1', 'summary.json'));
+    assert.deepEqual([summary.version, summary.thread_id, summary.state, summary.final_message, summary.worktree, summary.service_tier, summary.command_count], [1, 'thr-1', 'completed', 'All done.', 'fix-a', 'fast', 0]);
+    assert.ok(summary.started_at <= summary.ended_at);
+    await a.call('POST', '/shutdown', { interrupt: true });
+    assert.ok(await gone(a.pid), 'the first bridge exited');
+    mkdirSync(join(a.stateDir, 'cx-3')); // a folder with no summary still holds its number
+    const b = launch(t, { FAKE_THREAD_PREFIX: 'new-' }, dir);
+    const [restored] = await marked(b, { 'cx-1': null });
+    assert.deepEqual([restored?.session_id, restored?.thread_id, restored?.state, restored?.final_message], ['cx-1', 'thr-1', 'completed', 'All done.']);
+    assert.equal((await b.call('POST', '/sessions', { owner: 'main', task: 'Keep going', cwd: '/work/repo' })).session.session_id, 'cx-4');
+    assert.equal((await b.call('GET', '/wait?owner=main&ids=cx-1&timeout=0.3')).reason, 'nothing_running'); // its old end is not handed out again
+    const found = [{ session_id: 'cx-1', thread_id: 'thr-1' }, { session_id: 'cx-1', thread_id: 'thr-old', owner: 'a-9', name: 'before the rename', state: 'running' }];
+    assert.deepEqual((await b.call('POST', '/restore', { sessions: found })).restored, ['cx-5']);
+    assert.deepEqual([JSON.parse(b.file('cx-5', 'summary.json')).state, JSON.parse(b.file('cx-5', 'summary.json')).owner], ['interrupted', 'a-9']);
+    assert.deepEqual(await b.call('POST', '/sessions/cx-1/send', { caller: 'main', message: 'Carry on.' }), { status: 200, ok: true, delivered: 'new_turn', turnId: 'turn-2' });
+    assert.match(b.file('bridge.log'), /app-server \d+ started/);
+    assert.equal((await b.call('GET', '/status?all=true')).sessions.find((r) => r.session_id === 'cx-1').state, 'running');
+    assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true });
+    assert.ok(await gone(b.pid), 'the second bridge exited');
+});
+test('at restore a thread Codex deleted or archived is marked and refused; with Codex missing the rest are marked unavailable', async (t) => {
+    const dir = folder(t);
+    const tokens = { input: 10, cached_input: 0, output: 5, reasoning: 0, total: 15, context_window: 1000 };
+    for (const [n, thread] of [[1, 'thr-del'], [2, 'thr-arc'], [3, 'thr-ok']]) {
+        mkdirSync(join(dir, 'state', `cx-${n}`), { recursive: true });
+        const saved = { version: 1, session_id: `cx-${n}`, thread_id: thread, owner: 'main', state: 'completed', cwd: '/work/repo', final_message: `From ${thread}.`, tokens };
+        writeFileSync(join(dir, 'state', `cx-${n}`, 'summary.json'), JSON.stringify(saved));
+    }
+    const b = launch(t, { FAKE_THREADS: JSON.stringify({ deleted: ['thr-del'], archived: ['thr-arc'] }) }, dir);
+    const sessions = await marked(b, { 'cx-1': 'deleted', 'cx-2': 'archived', 'cx-3': null });
+    assert.deepEqual(sessions.map((r) => [r.session_id, r.mark ?? null, r.tokens.total, r.final_message]), [['cx-1', 'deleted', 15, 'From thr-del.'], ['cx-2', 'archived', 15, 'From thr-arc.'], ['cx-3', null, 15, 'From thr-ok.']]);
+    const deleted = await b.call('POST', '/sessions/cx-1/send', { caller: 'main', message: 'hi' });
+    assert.deepEqual([deleted.status, deleted.error, deleted.message], [410, 'deleted', 'Session deleted']);
+    assert.deepEqual([(await b.call('POST', '/sessions/cx-1/stop', { caller: 'main' })).message], ['Session deleted']);
+    const archived = await b.call('POST', '/sessions/cx-2/send', { caller: 'main', message: 'hi' });
+    assert.deepEqual([archived.status, archived.error], [409, 'archived']);
+    assert.match(archived.message, /Run `codex unarchive thr-arc` to bring it back/);
+    assert.match(b.file('cx-1', 'events.jsonl'), /"type":"session.marked".*"mark":"deleted"/);
+    await b.call('POST', '/shutdown', { interrupt: true });
+    assert.ok(await gone(b.pid), 'the bridge exited');
+    const c = launch(t, { CODEX_SWARM_CODEX: JSON.stringify(['/nonexistent/codex', 'app-server']) }, dir);
+    const kept = await marked(c, { 'cx-1': 'deleted', 'cx-2': 'archived', 'cx-3': 'unavailable' });
+    assert.deepEqual(kept.map((r) => r.mark), ['deleted', 'archived', 'unavailable']);
+    const refused = await c.call('POST', '/sessions/cx-3/send', { caller: 'main', message: 'hi' });
+    assert.deepEqual([refused.status, refused.error], [503, 'unavailable']);
+    assert.match(refused.message, /app-server did not start/);
+    await c.call('POST', '/shutdown', { interrupt: true });
+    assert.ok(await gone(c.pid), 'the third bridge exited');
 });

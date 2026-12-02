@@ -7,7 +7,7 @@ import type { Approvals, Decision } from './approvals.ts'
 import { line } from './log.ts'
 import type { Log } from './log.ts'
 import { RpcError } from './rpc.ts'
-import type { Sandbox, SendInput, SessionReport, Sessions } from './sessions.ts'
+import type { Sandbox, SendInput, SessionReport, Sessions, SessionSummary } from './sessions.ts'
 
 export type Codex = {
   state: 'ready' | 'starting' | 'unavailable'; reason: string | null; resetsAt: string | null
@@ -21,11 +21,14 @@ export type Bridge = {
   ensure: (refresh: boolean) => Promise<void> // starts the app-server if needed; refresh reads the account and limits again
   polled: () => void // an /events poll came in, for the idle and orphan timers
   shutdown: (interrupt: boolean, why: string) => void
+  checkRestored: (ids: string[]) => Promise<void> // asks Codex about restored sessions' threads (finding 18)
 }
 type Input = Record<string, unknown>
 type Route = (body: Input, query: Input, signal: AbortSignal, id: string) => Promise<object>
 
-const STATUS: Record<string, number> = { bad_input: 400, not_owner: 403, not_found: 404, already_answered: 409, gone: 410, unavailable: 503, bridge_failed: 500 }
+const STATUS: Record<string, number> = {
+  bad_input: 400, not_owner: 403, not_found: 404, already_answered: 409, archived: 409, gone: 410, deleted: 410, unavailable: 503, bridge_failed: 500,
+}
 const fail = (code: string, message: string, extra: object = {}) => Object.assign(new Error(message), { code, extra })
 export const isLive = (r: SessionReport): boolean => r.state === 'running' || r.state.startsWith('needs_')
 
@@ -89,17 +92,18 @@ export function createHttp(bridge: Bridge) {
     'GET /models': async () => ({ models: await bridge.models() }),
     'POST /sessions': async (body) => {
       const [owner, task, cwd] = ['owner', 'task', 'cwd'].map((key) => field(body, key, true)) as [string, string, string]
-      const [name, model, effort, serviceTier] = ['name', 'model', 'effort', 'serviceTier'].map((key) => field(body, key))
+      const [name, model, effort, serviceTier, worktree] = ['name', 'model', 'effort', 'serviceTier', 'worktree'].map((key) => field(body, key))
       const sandbox = field(body, 'sandbox', false, ['workspace-write', 'read-only']) as Sandbox | undefined
       const network = body.network as boolean | undefined
       if (!['boolean', 'undefined'].includes(typeof network)) throw fail('bad_input', 'network must be true or false')
       await ready()
-      return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier }) }
+      return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier, worktree }) }
     },
     'POST /sessions/:id/send': async (body, _query, _signal, id) => {
       owned(body, id)
       const mode = field(body, 'mode', false, ['auto', 'steer', 'new_turn']) as SendInput['mode']
       const input = { message: field(body, 'message', true) as string, mode, model: field(body, 'model'), effort: field(body, 'effort') }
+      sessions.guard(id, true) // deleted and archived say so even when Codex is unavailable
       await ready()
       const { delivered: how, turn_id } = await sessions.send(id, input)
       return { delivered: how, turnId: turn_id }
@@ -115,7 +119,7 @@ export function createHttp(bridge: Bridge) {
       const deadline = Date.now() + timeout(query, 20)
       for (;;) {
         const watched = ids?.map(report) ?? sessions.list(owner)
-        const ended = watched.filter((r) => !isLive(r) && r.state !== 'closed' && !delivered.has(`${owner} ${r.session_id} ${r.turn_id}`))
+        const ended = watched.filter((r) => !isLive(r) && r.state !== 'closed' && !sessions.quiet(r.session_id) && !delivered.has(`${owner} ${r.session_id} ${r.turn_id}`))
         if (signal.aborted) return {} // the caller hung up, so nothing is handed out
         const fresh = approvals.deliver(owner) // any of the owner's, watched or not (plan 8.4)
         if (fresh.length > 0) {
@@ -139,6 +143,14 @@ export function createHttp(bridge: Bridge) {
       const by = (field(body, 'by', false, ['owner', 'person']) ?? 'owner') as 'owner' | 'person'
       const done = await approvals.answer(id, { decision, reason: field(body, 'reason', true) as string, answers: body.answers, by, caller })
       return { ...done, session_state: sessions.report(approval.session_id)?.state ?? null }
+    },
+    // Finding 18: sessions the plugin found in the transcript, from start, status and wait results. Each
+    // thread not yet known is restored under a new cx-N and checked against Codex in the background.
+    'POST /restore': async ({ sessions: list }) => {
+      if (!Array.isArray(list)) throw fail('bad_input', 'sessions must be a list of session reports')
+      const restored = list.flatMap((saved: unknown) => (typeof saved === 'object' && saved !== null ? sessions.restore(saved as Partial<SessionSummary>, false) ?? [] : []))
+      void bridge.checkRestored(restored)
+      return { restored }
     },
     'POST /owners/transfer': async (body) => {
       const [from, to] = [field(body, 'from', true) as string, field(body, 'to', true) as string]

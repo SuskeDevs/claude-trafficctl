@@ -1,7 +1,8 @@
 // The bridge's event log (plan 7.2). Each event gets a sequence number and a
 // time. The last 2,000 stay in memory for /events and /wait, and each event of
-// a session is appended to <state dir>/cx-N/events.jsonl.
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+// a session is appended to <state dir>/cx-N/events.jsonl, beside the session's
+// summary.json and its final messages.
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 // The bridge's own lines go to stderr, which the launcher points at bridge.log.
@@ -16,8 +17,10 @@ export function createLog(stateDir, keep = 2000) {
             mkdirSync(join(stateDir, sessionId), { recursive: true, mode: 0o700 });
             if (append)
                 appendFileSync(file, text);
-            else
-                writeFileSync(file, text);
+            else {
+                writeFileSync(`${file}.tmp`, text); // renamed into place, so a reader never sees half a file
+                renameSync(`${file}.tmp`, file);
+            }
         }
         catch (error) {
             line(`could not write ${file}: ${String(error)}`);
@@ -46,5 +49,26 @@ export function createLog(stateDir, keep = 2000) {
         },
         // A turn's full final message. The report's log_path names the file.
         final: (sessionId, turnId, text) => write(sessionId, `final-${turnId.replace(/[^\w.-]/g, '_')}.md`, text, false),
+        summary: (sessionId, summary) => void write(sessionId, 'summary.json', `${JSON.stringify(summary)}\n`, false),
+        // What an earlier bridge for this Claude session left: each readable summary.json, and the highest cx-N folder, summary or not.
+        saved() {
+            const numbers = (() => {
+                try {
+                    return readdirSync(stateDir).flatMap((name) => /^cx-(\d+)$/.exec(name)?.[1] ?? []).map(Number).sort((a, b) => a - b);
+                }
+                catch {
+                    return [];
+                }
+            })();
+            const summaries = numbers.flatMap((n) => {
+                try {
+                    return [JSON.parse(readFileSync(join(stateDir, `cx-${n}`, 'summary.json'), 'utf8'))];
+                }
+                catch {
+                    return [];
+                }
+            });
+            return { summaries, highest: numbers.at(-1) ?? 0 };
+        },
     };
 }

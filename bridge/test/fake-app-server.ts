@@ -15,6 +15,11 @@ const before = new Map<string, Message[]>() // method to notifications sent just
 const running = new Map<string, unknown>() // thread id to its running turn id
 let threads = 0
 let turns = 0
+// For the restore tests: the thread id prefix, and the threads Codex has deleted or archived
+// (FAKE_THREADS, { deleted, archived }), as the live app-server answers about them (finding 18).
+const prefix = process.env.FAKE_THREAD_PREFIX ?? 'thr-'
+let gone = JSON.parse(process.env.FAKE_THREADS ?? '{}') as { deleted?: string[]; archived?: string[] }
+const fail = (id: unknown, message: string) => write({ id, error: { code: -32600, message } })
 
 type Message = { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown }
 
@@ -87,13 +92,16 @@ function handle(message: Message): void {
     case 'fake/before':
       before.set(String(params.method), params.notifications as Message[])
       return answer(id, {})
+    case 'fake/threads':
+      gone = params as typeof gone
+      return answer(id, {})
     case 'fake/endTurn':
       // The turn ends here without a turn/completed, as when one is still on its way.
       running.delete(String(params.threadId))
       return answer(id, {})
     case 'thread/start':
       threads += 1
-      return answer(id, { thread: { id: `thr-${threads}`, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' })
+      return answer(id, { thread: { id: `${prefix}${threads}`, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' })
     case 'turn/start': {
       turns += 1
       const turn = { id: `turn-${turns}`, status: 'inProgress', items: [], error: null }
@@ -152,7 +160,18 @@ function handle(message: Message): void {
     }
     case 'thread/unsubscribe':
       return answer(id, { status: 'unsubscribed' })
+    case 'thread/read':
+      if (gone.deleted?.includes(String(params.threadId))) return fail(id, `thread/read: thread not loaded: ${String(params.threadId)}`)
+      return answer(id, { thread: { id: params.threadId, status: { type: 'notLoaded' } } })
+    case 'thread/list': {
+      const ids = ((params.includedThreadIds ?? []) as string[]).filter((thread) => !gone.deleted?.includes(thread))
+      return answer(id, { data: ids.filter((thread) => gone.archived?.includes(thread) === (params.archived === true)).map((thread) => ({ id: thread })), nextCursor: null })
+    }
     case 'thread/resume':
+      if (gone.deleted?.includes(String(params.threadId))) return fail(id, `thread/resume: no rollout found for thread id ${String(params.threadId)}`)
+      if (gone.archived?.includes(String(params.threadId))) {
+        return fail(id, `thread/resume: session ${String(params.threadId)} is archived. Run \`codex unarchive ${String(params.threadId)}\` to unarchive it first.`)
+      }
       return answer(id, { thread: { id: params.threadId, parentThreadId: null, source: 'appServer' }, model: params.model ?? 'gpt-fake', reasoningEffort: 'medium' })
     default:
       write({ error: { code: -32600, message: `Invalid request: unknown variant \`${method}\`` }, id })
