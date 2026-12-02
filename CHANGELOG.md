@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Desktop: a clicked card keeps its size. The selected card is outlined in the text colour instead of a double outline, which was thicker and pulled the tree lines out of place.
+
 ## 0.2.1
 
 - Desktop: the tree is drawn with thin lines, like a file tree, instead of nested boxes. A card's label and status line pick it, with the hotkey its list row had, and the card lights under the pointer; the list is no longer drawn on desktop. From 100 columns the details and transcript sit to the right of the tree, and cards keep a set width.
