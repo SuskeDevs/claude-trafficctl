@@ -8,6 +8,10 @@
 // 16 pixel icon and the Button, since a Button holds only strings and Text; the
 // terminal keeps the ✻ and ✾ glyphs.
 // The header wraps rather than cuts: counts first, then Codex usage and defaults.
+// A Claude agent's detail offers its transcript: in the main view on the
+// terminal (View transcript), and in the pane on every surface (Show
+// transcript, transcript.tsx), as also after the main view refuses; a Codex
+// session's offers what the bridge kept of it.
 // Read-only: nothing here sends text to an agent or answers an approval.
 
 import { atom, read, update } from 'claude-code'
@@ -25,6 +29,8 @@ import { KIND_LABEL, STATUS_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf
 import { recentFlows } from './flows'
 import { isLive, PANE, readGraph } from './graph'
 import { roomyLayout } from './layout'
+import type { CodexReport } from './transcript'
+import { READ_MOST, agentTranscript, codexTranscript, transcriptView } from './transcript'
 import { widgetGlance } from './widget'
 
 // rows is what the inline seat asks for; the dock's columns come from dockColumns.
@@ -35,6 +41,7 @@ const HOTKEYS = '1234567890abcdefghijklmnopqrstuvwxyz'
 const RASTER_FROM = 44
 const selected = atom({ plugin: 'codex-swarm', key: 'selected' } as const, 'main')
 const autoOpened = atom({ plugin: 'codex-swarm', key: 'paneAutoOpened' } as const, false)
+const transcriptOf = atom({ plugin: 'codex-swarm', key: 'transcript' } as const, '')
 /** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
 let fullscreen: boolean | undefined
 /** The terminal's width, as it says while drawing the band. */
@@ -43,7 +50,7 @@ let terminalColumns: number | undefined
 type NodeIcons = { paths: Icons; rows: Icons }
 let icons: Promise<NodeIcons | undefined> | undefined
 
-type Report = { thread_id: string; final_message: string | null; log_path: string | null }
+type Status = { sessions?: CodexReport[]; approvals?: Approval[] }
 
 const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
 
@@ -83,8 +90,8 @@ function modelLine(n: GraphNode): string | undefined {
   return run === '' ? undefined : n.model !== undefined && modelName(n.model) !== n.model ? `${run} (${n.model})` : run
 }
 
-/** The picked node's rows, label and value. A Codex node's last message and open approvals come from the bridge when it is up. */
-async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[string, string][]> {
+/** The picked node's rows, label and value. A Codex node's last message and open approvals come from the bridge's `status` when it is up. */
+async function details($: EngineInterface, g: Graph, n: GraphNode, status: Status | undefined, report: CodexReport | undefined): Promise<[string, string][]> {
   const label = (id: string | undefined): string | undefined => g.nodes.find((m) => m.id === id)?.label ?? id
   const now = await $.clock.now()
   const rows: [string, string | undefined][] = [
@@ -97,11 +104,9 @@ async function details($: EngineInterface, g: Graph, n: GraphNode): Promise<[str
   ]
   const open = g.approvals.filter((a) => a.nodeId === n.id).map((a) => a.id)
   if (isCodex(n)) {
-    const status = await callIfUp($, 'GET', '/status?all=true')
-    const report = ((status?.sessions ?? []) as Report[]).find((r) => n.kind === 'codex' && `c:${r.thread_id}` === n.id)
     const lines = (report?.final_message ?? '').split('\n').filter((line) => line.trim() !== '').slice(0, 3)
     lines.forEach((line, i) => rows.push([i === 0 ? 'Last message' : '', line]))
-    const asked = ((status?.approvals ?? []) as Approval[]).filter((a) => open.includes(a.approval_id))
+    const asked = (status?.approvals ?? []).filter((a) => open.includes(a.approval_id))
     if (status === undefined && open.length > 0) rows.push(['Approvals', `${open.length} open`])
     for (const a of asked) rows.push(['Approval', describe(a)])
     rows.push(['Log', report?.log_path ?? undefined])
@@ -134,12 +139,13 @@ async function listedAgent($: EngineInterface, n: GraphNode): Promise<AgentInfo 
   return agents.find((a) => `a:${a.id}` === n.id)
 }
 
-/** The View transcript press: the agent's transcript in the main view, or a toast saying why not. */
-async function viewTranscript($: EngineInterface, agentId: string): Promise<void> {
+/** The View transcript press: the agent's transcript in the main view; refused, a toast saying why and the transcript in the pane. */
+async function viewTranscript($: EngineInterface, agentId: string, nodeId: string): Promise<void> {
   const shown = await $.ui.view({ agentId })
   if (shown.deny === undefined) return
   $.ui.log(`showing the transcript of agent ${agentId} was refused: ${shown.deny}`, { to: 'debug' })
-  $.ui.toast(`No transcript to show: ${shown.deny}`)
+  $.ui.toast(`No transcript to show: ${shown.deny.replace(/[.\s]+$/, '')}. It is shown in the pane instead.`)
+  await update($, transcriptOf, () => nodeId)
 }
 
 /** /swarm: opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
@@ -184,7 +190,7 @@ export function addPaneHooks(on: On): void {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const g = await readGraph($)
     const picked = await read($, selected)
     const node = g.nodes.find((n) => n.id === picked) ?? g.nodes[0]
@@ -241,19 +247,33 @@ export function addPaneHooks(on: On): void {
         </Box>
       )
     })
-    const agent = node === undefined ? undefined : await listedAgent($, node)
+    // The main view switches to an agent on the terminal alone; the desktop app has none to switch.
+    const agent = node === undefined || e.surface !== 'terminal' ? undefined : await listedAgent($, node)
+    const status = node !== undefined && isCodex(node) ? ((await callIfUp($, 'GET', '/status?all=true')) as Status | undefined) : undefined
+    const report = node?.kind === 'codex' ? status?.sessions?.find((r) => `c:${r.thread_id}` === node.id) : undefined
+    // A Claude agent's messages, or what the bridge kept of a Codex session, shown here on Show transcript.
+    const showing = node !== undefined && (node.kind === 'claude' || node.kind === 'codex') && (await read($, transcriptOf)) === node.id
+    const shown = node === undefined || !showing ? [] : [
+      node.kind === 'claude'
+        ? transcriptView(`Transcript, last ${READ_MOST} messages`, await agentTranscript($, node.id.slice(2), isLive(node.status)), { Box, Text, Markdown })
+        : transcriptView('What the bridge kept', await codexTranscript($, report, status !== undefined), { Box, Text, Markdown }),
+    ]
     const detail = node === undefined ? [] : [
       <Text wrap="truncate-end">
         <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>
         {' · '}<Text color={statusKey(node)}>{STATUS_LABEL[node.status]}</Text>
       </Text>,
-      ...(await details($, g, node)).map(([key, value]) => <Text wrap="truncate-end"><Text dimColor>{key.padEnd(13)}</Text>{oneLine(value)}</Text>),
-      ...(agent === undefined ? [] : [<Button key="transcript" onPress={() => viewTranscript($, agent.id)}>View transcript</Button>]),
+      ...(await details($, g, node, status, report)).map(([key, value]) => <Text wrap="truncate-end"><Text dimColor>{key.padEnd(13)}</Text>{oneLine(value)}</Text>),
+      ...(agent === undefined ? [] : [<Button key="transcript" onPress={() => viewTranscript($, agent.id, node.id)}>View transcript</Button>]),
+      ...(node.kind !== 'claude' && node.kind !== 'codex' ? [] : [showing
+        ? <Button key="hide-transcript" onPress={() => update($, transcriptOf, () => '')}>Hide transcript</Button>
+        : <Button key="show-transcript" onPress={() => update($, transcriptOf, () => node.id)}>Show transcript</Button>]),
       ...(node.kind === 'codex' ? [
         <Text><Text dimColor>{'Resume'.padEnd(13)}</Text>{`codex resume ${node.id.slice(2)}`}</Text>,
         <Button key="copy-resume" onPress={(press) => $.ui.copy({ text: `codex resume ${node.id.slice(2)}`, surface: press.surface })}>Copy</Button>,
       ] : []),
       <Text dimColor>Read-only: agents take instructions from the agent above them, not from this pane.</Text>,
+      ...shown,
     ]
     return (
       <Box flexDirection="column">

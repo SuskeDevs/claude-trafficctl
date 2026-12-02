@@ -110,7 +110,7 @@ Do not commit.
 
 What you will see:
 
-- **The pane** opens beside the chat when the first subagent or Codex session starts. In a terminal it opens by itself only in fullscreen mode at 144 columns or wider; otherwise type `/swarm`. It shows each Claude agent and Codex session, Codex's own subagents included, with status, model, effort and any approval waiting. Pick a node with Tab, the arrows or its hotkey for its details: a Claude agent's transcript, or `codex resume <thread id>` for a Codex session. The pane is read-only.
+- **The pane** opens beside the chat when the first subagent or Codex session starts. In a terminal it opens by itself only in fullscreen mode at 144 columns or wider; otherwise type `/swarm`. It shows each Claude agent and Codex session, Codex's own subagents included, with status, model, effort and any approval waiting. Pick a node with Tab, the arrows or its hotkey for its details: a Claude agent's transcript (in the main view on the terminal, or shown in the pane), or for a Codex session what the bridge kept of it and `codex resume <thread id>`. The pane is read-only.
 - **The band** above the prompt: `swarm: 2 Claude, 3 Codex working, 1 approval waiting`.
 - **Approvals.** The owning agent answers most of them. One it escalates, or one left unanswered for 2 minutes, comes to you as a question: Approve, Approve for session (only when Codex offers it) or Deny.
 - **Permission prompts** for `start`, `send`, `answer` and `stop`, until you add the allow rule under Settings.

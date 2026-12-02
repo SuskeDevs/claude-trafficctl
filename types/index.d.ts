@@ -80,6 +80,8 @@ declare module 'claude-code' {
       graph: Shaped<Graph>
       /** The node picked in the Swarm pane's list, by id; main until one is picked. */
       selected: string
+      /** The node whose transcript the pane's detail shows in place, by id; '' for none. */
+      transcript: string
       /** Whether the Swarm pane has opened by itself this session, at the first subagent or Codex session. */
       paneAutoOpened: boolean
     }

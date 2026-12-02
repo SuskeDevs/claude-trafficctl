@@ -89,7 +89,7 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   await ui.press({ key: 'transcript' })
   expect(views).toEqual([{ agentId: 'a1' }])
   // Nothing in the pane answers an approval or sends to an agent.
-  expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['transcript'])
+  expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['transcript', 'show-transcript'])
   expect(await ui.find({ type: 'Text', text: /^Task/ })).toBeUndefined() // the label is the task already
 
   // A named agent: the name on its box and in the list, the task in full in the detail.
@@ -110,7 +110,7 @@ test('View transcript takes the agent\'s id in the agent list, toasts why when t
   agents.deny = 'the session draws no main view here'
   await ui.press({ key: 'transcript' })
   expect([views, toasts, b.logs.filter((l) => l.includes('refused'))])
-    .toEqual([[{ agentId: 'a1' }], ['No transcript to show: the session draws no main view here'], ['showing the transcript of agent a1 was refused: the session draws no main view here']])
+    .toEqual([[{ agentId: 'a1' }], ['No transcript to show: the session draws no main view here. It is shown in the pane instead.'], ['showing the transcript of agent a1 was refused: the session draws no main view here']])
   // The agent leaves the list: no button on the next drawing.
   agents.list = []
   await b.clock.advance(2500)

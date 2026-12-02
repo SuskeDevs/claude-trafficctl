@@ -26,6 +26,8 @@ export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
   let agents = 0
   const b = {
     clock, routes: {} as Record<string, Route>, fetches: [] as string[], logs: [] as string[], asked: [] as string[], notified: [] as string[],
+    /** Files `$.fs.read` finds, by path, beside the icons and the version files. */
+    files: {} as Record<string, string>,
     /** The person's next answers, in order: an option's label, typed text, or null to dismiss. */
     person: [] as (string | null)[],
     queued: [] as object[], held: [] as (() => void)[],
@@ -38,7 +40,7 @@ export async function bootBridge($: Engine, on: On, snapshot: object = {}) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'feedc0ffee00-wait' }))
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } as Record<string, string>)[e.name] }))
-  on('fs.read', (_, e) => ({ value: e.path.endsWith('.svg') ? iconFile(e.path) : '{ "version": "0.1.0" }' }))
+  on('fs.read', (_, e) => ({ value: b.files[e.path] ?? (e.path.endsWith('.svg') ? iconFile(e.path) : '{ "version": "0.1.0" }') }))
   on('ui.log', (_, e) => (b.logs.push(e.text), { value: undefined }))
   on('ui.notify', (_, e) => (b.notified.push(e.text), { value: { isSent: false, reason: 'no-channel' } as const }))
   on('tool.register', (_, e) => ({ value: { tool: tool(e.name) } }))
