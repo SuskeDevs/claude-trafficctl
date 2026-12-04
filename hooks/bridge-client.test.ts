@@ -2,6 +2,7 @@ import type { On, ProcessRunResult } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import { VERSION_TOAST } from './bridge-client'
+import { CORE } from './fake-bridge'
 
 // The test hooks stand for the machine: a pretend bridge answers $.http.fetch
 // on its socket and a pretend launcher answers $.process.run. The plugin's own
@@ -21,6 +22,7 @@ function machine(on: On, clock: MockClock) {
   const w = {
     env: { HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1001' } as Record<string, string>,
     alive: false, pid: 4242, version: '0.1.0', launchOk: true, launchDelayMs: 0, seq: 3, codex: { state: 'ready' } as object,
+    sessions: [] as object[], approvals: [] as object[], agents: [] as object[],
     runs: [] as { argv: string; timeoutMs?: number }[], fetches: [] as string[], held: [] as Held[],
     logs: [] as string[], debug: [] as string[], toasts: [] as string[], cursors: [] as number[], availability: [] as unknown[],
   }
@@ -39,12 +41,13 @@ function machine(on: On, clock: MockClock) {
     return next(e)
   })
   on('tool.register', (_, e) => ({ value: { tool: `mcp__trafficctl__${e.name}` } }))
+  on('agent.spawn', () => ({ model: 'm', agentId: 'a1' }))
   on('process.run', async (_, e) => {
     if (e.argv[0] === 'codex') return { value: out('codex-cli 0.172.0\n') } // session.start's check
     w.runs.push({ argv: e.argv.join(' '), timeoutMs: e.init?.timeoutMs })
     if (w.launchDelayMs > 0) await clock.sleep(w.launchDelayMs)
     if (!w.launchOk) return { value: out('', 1, LAUNCH_FAILED) }
-    w.alive = true
+    Object.assign(w, { alive: true, pid: 4242, version: '0.1.0', agents: [] }) // this plugin's bridge, with no agent tree yet
     return { value: out(`${JSON.stringify({ pid: w.pid, socket: SOCKET, version: w.version })}\n`) }
   })
   on('http.fetch', (_, e) => {
@@ -54,8 +57,9 @@ function machine(on: On, clock: MockClock) {
     if (!w.alive || e.init?.socketPath !== SOCKET) throw new Error(`connect ENOENT ${e.init?.socketPath}`)
     const reply = (body: object) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, ...body }) } })
     if (url.pathname === '/health') return reply({ version: w.version, pid: w.pid, codex: w.codex, running: 0 })
-    if (url.pathname === '/snapshot') return reply({ version: w.version, pid: w.pid, codex: w.codex, seq: w.seq, sessions: [] })
-    if (url.pathname === '/status') return reply({ codex: w.codex, sessions: [], approvals: [] })
+    if (url.pathname === '/snapshot') return reply({ version: w.version, pid: w.pid, codex: w.codex, seq: w.seq, sessions: [], agents: w.agents })
+    if (url.pathname === '/status') return reply({ codex: w.codex, sessions: w.sessions, approvals: w.approvals })
+    if (url.pathname === '/agents') return ((w.agents = (JSON.parse(String(e.init?.body)) as { agents: object[] }).agents), reply({}))
     if (url.pathname === '/shutdown') return ((w.alive = false), reply({}))
     // /events is held until the test answers it, as a long-poll is.
     return new Promise((resolve, reject) => w.held.push({ path, answer: (body) => resolve(reply(body)), fail: () => reject(new Error('socket closed')) }))
@@ -125,25 +129,18 @@ test('a dead socket relaunches once, then reports bridge_failed with the launche
   expect(w.runs.length).toBe(2)
 })
 
-test('a bridge of another version shows the toast once and is kept', async ($, on) => {
+test('a bridge of another version found idle is replaced at once on the same state folder, and the loop follows the new one', async ($, on) => {
   const clock = mock.clock(on)
   const w = machine(on, clock)
-  w.version = '0.0.9'
+  Object.assign(w, { alive: true, pid: 1111, version: '0.0.9' }) // left running by the plugin before an update
 
   await $.session.start(START)
   await clock.settle()
-  await status($, w)
-  await clock.settle()
-  // Two reloads read /health again and find the same bridge.
-  for (const _ of [1, 2]) {
-    await $.session.start(START)
-    await clock.settle()
-  }
 
-  expect(w.fetches.filter((f) => f === 'GET /health').length).toBe(5)
-  expect(w.toasts).toEqual([VERSION_TOAST])
-  expect(VERSION_TOAST).toBe("The trafficctl plugin was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one.")
-  expect(w.runs.length).toBe(1)
+  expect(w.fetches).toEqual([
+    'GET /health', 'GET /status?all=true', 'POST /shutdown {"interrupt":false}', 'GET /snapshot', 'GET /health', 'GET /snapshot', 'GET /events?after=3&timeout=25',
+  ])
+  expect([w.runs.length, w.runs[0]?.argv.endsWith(`--state-dir ${STATE_DIR}`), w.pid, w.toasts]).toEqual([1, true, 4242, []])
 })
 
 test('session.end posts /shutdown and stops the loop', async ($, on) => {
@@ -206,4 +203,30 @@ test('the loop passes events through with a rising after and tracks availability
     'bridge events 4 codex.state, 5 session.started', 'bridge events 6 turn.completed',
   ])
   expect(w.availability.at(-1)).toEqual({ state: 'unavailable', reason: 'usage limit reached', retryAfter: '2030-01-01T00:00:00Z' })
+})
+
+// Last in the file, as the agent it spawns stays in this file's copy of the agent tree.
+test('a bridge of another version with a Codex turn running is kept with one toast, then replaced once Codex is idle, and the agent tree posted again', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = machine(on, clock)
+  Object.assign(w, { alive: true, pid: 1111, version: '0.0.9', sessions: [{ session_id: 'cx-1', state: 'running', subagents: [] }] })
+  await $.session.start(START)
+  await clock.settle()
+  await $.agent.spawn({ tool_use_id: 't', prompt: 'p', description: 'd', subagentType: 'general-purpose', provider: CORE, parentModel: 'm', background: false, fork: false })
+  // A reload while the turn still runs: the same bridge, and no second toast.
+  await $.session.start(START)
+  await clock.settle()
+  expect([w.runs.length, w.pid, w.toasts]).toEqual([0, 1111, [VERSION_TOAST]])
+  expect(VERSION_TOAST).toBe('The trafficctl plugin was updated while Codex is working. Its bridge moves to the new version once no Codex turn runs and no approval waits.')
+
+  // The turn ends: at that event the old bridge exits, the new one restores the sessions, and the tree goes to it.
+  w.sessions = [{ session_id: 'cx-1', state: 'completed', subagents: [{ state: 'completed' }] }]
+  const from = w.fetches.length
+  w.held.at(-1)!.answer({ events: [{ seq: 4, at: 'now', type: 'turn.completed' }], next: 4 })
+  await clock.settle()
+  expect(w.fetches.slice(from)).toEqual([
+    'GET /health', 'GET /status?all=true', 'POST /shutdown {"interrupt":false}', 'GET /snapshot', 'GET /health', 'GET /snapshot',
+    'POST /agents {"agents":[{"id":"a1","parentId":null}]}', 'GET /events?after=3&timeout=25',
+  ])
+  expect([w.runs.length, w.pid, w.toasts.length, w.fetches.filter((f) => f.startsWith('POST /agents')).length]).toEqual([1, 4242, 1, 2])
 })

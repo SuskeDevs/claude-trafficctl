@@ -79,6 +79,8 @@ declare module 'claude-code' {
       availability: Shaped<Availability>
       /** The pid of the bridge whose version mismatch was shown, so the toast shows once. */
       versionWarnedPid: number
+      /** The bridge this session last launched and the plugin version that launched it, as "<pid> <version>": that bridge is never replaced for its version. */
+      launchedBy: string
       graph: Shaped<Graph>
       /** The node picked in the Swarm pane's list, by id; main until one is picked. */
       selected: string

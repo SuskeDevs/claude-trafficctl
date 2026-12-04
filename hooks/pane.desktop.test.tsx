@@ -34,13 +34,13 @@ const keyed = (b: Found, key: string) => kids(b).some((k) => k.props?.key === ke
 /** An element's shown text: its strings and its children's, in order. */
 const textOf = (el: unknown): string =>
   typeof el === 'string' ? el : typeof el === 'object' && el !== null ? ((el as Found).children ?? []).map(textOf).join('') : ''
-/** Each card as [key, outline, colour, icon alt, label, second line], in document order. */
+/** Each card as [key, outline, colour, icon alt, label, its other lines], in document order. */
 async function cards(ui: { findAll: (q: { type: 'Box' }) => Promise<Found[]> }) {
   const boxes = (await ui.findAll({ type: 'Box' })).filter((b) => b.key?.startsWith('card:'))
   return boxes.map((b) => {
-    const [row, second] = kids(b) as [Found, Found]
+    const [row, ...more] = kids(b) as [Found, ...Found[]]
     const [icon, label] = kids(row) as [Found, Found]
-    return [b.key, b.props.borderStyle, b.props.borderColor, icon.props.alt, textOf(label), textOf(second)]
+    return [b.key, b.props.borderStyle, b.props.borderColor, icon.props.alt, textOf(label), more.map(textOf).join(' / ')]
   })
 }
 // A Button's press handle is new on each drawing, as the list rows' always were; what is drawn is the rest.
@@ -54,15 +54,15 @@ test('desktop draws native cards joined by tree lines, each card a press target;
   expect(await cards(ui)).toEqual([
     ['card:main', 'round', 'text', 'Main session', 'main', 'idle · this session'],
     ['card:a:a1', 'round', 'claude', 'Claude subagent', 'auth manager', 'working · m'],
-    ['card:c:t-root', 'round', 'warning', 'Codex session', 'auth-refactor', 'working · GPT X Low · 1 approval waiting'],
+    ['card:c:t-root', 'round', 'warning', 'Codex session', 'auth-refactor', 'working · GPT X Low / 1 approval waiting'],
     ['card:c:t-sub', 'dashed', 'suggestion', 'Codex subagent', 'mapper', 'queued · GPT X'],
   ])
-  // Each icon is the kind's 16 pixel Svg image; the label is bold and wraps; a card keeps a set width and lights under the pointer.
+  // Each icon is the kind's 16 pixel Svg image; the label is bold and cut at the edge; a card keeps a set width, hides what runs past it and lights under the pointer.
   const icons = (await ui.findAll({ type: 'Svg' })).filter((s) => s.props.width === 16)
   expect(icons.map((i) => [/class="ic ic-(\w+)"/.exec(String(i.props.source))?.[1], i.props.isInteractive])).toEqual([['main', undefined], ['claude', undefined], ['codex', undefined], ['codex', undefined]])
-  expect((await ui.find({ type: 'Text', text: 'auth manager' }))?.props).toMatchObject({ bold: true, wrap: 'wrap' })
+  expect((await ui.find({ type: 'Text', text: 'auth manager' }))?.props).toMatchObject({ bold: true, wrap: 'truncate-end' })
   const main = kids((await ui.findAll({ type: 'Box' })).find((b) => keyed(b, 'card:main'))!).find((k) => k.props.key === 'card:main') as Found & { hover?: unknown }
-  expect([main.props.width, main.hover]).toEqual([36, { borderColor: 'text', borderDimColor: false }])
+  expect([main.props.width, main.props.overflow, main.hover]).toEqual([36, 'hidden', { borderColor: 'text', borderDimColor: false }])
   // No boxes nest the children and no list rows: thin lines join them, a rail and a branch per child, the last child's rail ending at its branch.
   const boxes = await ui.findAll({ type: 'Box' })
   expect(boxes.filter((b) => b.props.borderStyle === 'quote' || (b.props.flexDirection === 'row' && b.props.alignItems === 'center'))).toEqual([])
@@ -81,6 +81,27 @@ test('desktop draws native cards joined by tree lines, each card a press target;
     .toEqual([[['round', 'inactive'], ['round', 'text'], ['round', 'warning'], ['dashed', 'suggestion']], 'auth manager · Claude subagent · working'])
   expect((await ui.findAll({ type: 'Button' })).filter((b) => /^(main|a:a1|c:t-root|c:t-sub)$/.test(b.key ?? '')).map((b) => b.props.hotkey)).toEqual(['1', '2', '3', '4'])
   await ui.unmount()
+})
+
+test('a long label, a long model and an approval stay inside the card: each line is cut after a word to the room inside it', async ($, on) => {
+  const b = await swarm($, on)
+  b.emit([{ type: 'session.started', session_id: 'cx-2', thread_id: 't-long', owner: 'main', name: 'Migrate every date helper to the new calendar module',
+    model: 'gpt-6.2-codex-sol-preview-extended', effort: 'xhigh', cwd: '/home/u/repo' },
+  { type: 'thread.status', session_id: 'cx-2', thread_id: 't-long', status: 'active', flags: ['waitingOnApproval'] },
+  ...[2, 3].map((n) => ({ type: 'approval.opened', session_id: 'cx-2', thread_id: 't-long', approval_id: `ap-${n}` }))])
+  await b.clock.advance(500)
+  for (const columns of [80, 20]) {
+    const ui = await mount($, 'desktop', { ...PANE, bodyColumns: columns })
+    const card = (await cards(ui)).find((c) => c[0] === 'card:c:t-long')!
+    const width = (await ui.find({ type: 'Box', key: 'card:c:t-long' }))?.props.width as number
+    const lines = [card[4], ...String(card[5]).split(' / ')] as string[]
+    expect([width, lines]).toEqual(columns === 80
+      ? [36, ['Migrate every date…', 'needs approval · GPT 6.2 Codex…', '2 approvals waiting']]
+      : [17, ['Migr…', 'needs…', '2 approvals…']])
+    // The label row also holds the icon, two gaps, the glyph and the hotkey's badge: 8 cells.
+    expect(lines.map((line, i) => [...line].length <= width - 4 - (i === 0 ? 8 : 0))).toEqual([true, true, true])
+    await ui.unmount()
+  }
 })
 
 test('a pane of 100 columns or more puts the details beside the tree; a narrower one below it; the terminal keeps its list', async ($, on) => {

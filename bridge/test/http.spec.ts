@@ -207,25 +207,30 @@ async function marked(b: ReturnType<typeof launch>, marks: Record<string, string
 test('a new bridge on the same state folder restores its sessions, numbers new ones past every cx-N folder, and resumes a thread on send', async (t) => {
   const dir = folder(t)
   const a = launch(t, {}, dir)
-  await a.call('POST', '/sessions', { owner: 'main', task: 'finish:All done.', cwd: '/work/repo', worktree: 'fix-a', serviceTier: 'fast' })
-  assert.equal((await a.call('GET', '/wait?owner=main&ids=cx-1&timeout=5')).reason, 'completed')
+  await a.call('POST', '/sessions', { owner: 'a-2', task: 'finish:All done.', cwd: '/work/repo', worktree: 'fix-a', serviceTier: 'fast' })
+  assert.equal((await a.call('GET', '/wait?owner=a-2&ids=cx-1&timeout=5')).reason, 'completed')
   const summary = JSON.parse(a.file('cx-1', 'summary.json')) as Reply
   assert.deepEqual([summary.version, summary.thread_id, summary.state, summary.final_message, summary.worktree, summary.service_tier, summary.command_count],
     [1, 'thr-1', 'completed', 'All done.', 'fix-a', 'fast', 0])
   assert.ok(summary.started_at <= summary.ended_at)
-  await a.call('POST', '/shutdown', { interrupt: true })
+  await a.call('POST', '/shutdown', { interrupt: false }) // as the plugin replaces an older bridge
   assert.ok(await gone(a.pid), 'the first bridge exited')
   mkdirSync(join(a.stateDir, 'cx-3')) // a folder with no summary still holds its number
 
   const b = launch(t, { FAKE_THREAD_PREFIX: 'new-' }, dir)
   const [restored] = await marked(b, { 'cx-1': null })
-  assert.deepEqual([restored?.session_id, restored?.thread_id, restored?.state, restored?.final_message], ['cx-1', 'thr-1', 'completed', 'All done.'])
+  assert.deepEqual([restored?.session_id, restored?.thread_id, restored?.state, restored?.final_message, restored?.owner], ['cx-1', 'thr-1', 'completed', 'All done.', 'a-2'])
+  assert.deepEqual([restored?.started_at, restored?.ended_at], [summary.started_at, summary.ended_at]) // the pane's Elapsed
   assert.equal((await b.call('POST', '/sessions', { owner: 'main', task: 'Keep going', cwd: '/work/repo' })).session.session_id, 'cx-4')
   assert.equal((await b.call('GET', '/wait?owner=main&ids=cx-1&timeout=0.3')).reason, 'nothing_running') // its old end is not handed out again
   const found = [{ session_id: 'cx-1', thread_id: 'thr-1' }, { session_id: 'cx-1', thread_id: 'thr-old', owner: 'a-9', name: 'before the rename', state: 'running' }]
   assert.deepEqual((await b.call('POST', '/restore', { sessions: found })).restored, ['cx-5'])
   assert.deepEqual([JSON.parse(b.file('cx-5', 'summary.json')).state, JSON.parse(b.file('cx-5', 'summary.json')).owner], ['interrupted', 'a-9'])
-  assert.deepEqual(await b.call('POST', '/sessions/cx-1/send', { caller: 'main', message: 'Carry on.' }), { status: 200, ok: true, delivered: 'new_turn', turnId: 'turn-2' })
+  assert.equal((await b.call('GET', '/status?owner=a-9')).sessions[0].started_at, undefined) // a transcript's report gives no start
+  // The owner carried over; the agent above it may send once the plugin posts the tree again.
+  assert.equal((await b.call('POST', '/sessions/cx-1/send', { caller: 'a-1', message: 'Carry on.' })).error, 'not_owner')
+  await b.call('POST', '/agents', { agents: [{ id: 'a-1', parentId: null }, { id: 'a-2', parentId: 'a-1' }] })
+  assert.deepEqual(await b.call('POST', '/sessions/cx-1/send', { caller: 'a-1', message: 'Carry on.' }), { status: 200, ok: true, delivered: 'new_turn', turnId: 'turn-2' })
   assert.match(b.file('bridge.log'), /app-server \d+ started/)
   assert.equal((await b.call('GET', '/status?all=true')).sessions.find((r: Reply) => r.session_id === 'cx-1').state, 'running')
   assert.deepEqual(await b.call('POST', '/shutdown', { interrupt: true }), { status: 200, ok: true })

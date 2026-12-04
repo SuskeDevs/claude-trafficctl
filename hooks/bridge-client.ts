@@ -1,7 +1,9 @@
 // The plugin's side of the bridge (plan 7.1 to 7.3). ensureBridge finds this
 // Claude session's bridge or launches it, call sends it one request over its
 // Unix socket, startEventLoop follows its /events log in the background, and
-// shutdown stops it when the session ends. Everything goes through `$`.
+// shutdown stops it when the session ends. A bridge of another version than the
+// plugin's is replaced while Codex is idle: the new one restores the sessions
+// from the same state folder. Everything goes through `$`.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HttpInit } from 'claude-code'
@@ -17,7 +19,12 @@ export type OnEvents = (events: BridgeEvent[]) => unknown
 const LAUNCH_TIMEOUT_MS = 10_000
 const POLL_SECONDS = 25
 const MAX_BACKOFF_MS = 30_000
-export const VERSION_TOAST = "The trafficctl plugin was updated while its bridge runs: this session's bridge stays on the old version, and a new Claude Code session picks up the new one."
+/** How long an old bridge has to exit after /shutdown before it is kept after all, and how often that is checked. */
+const GONE_MS = 10_000
+const GONE_POLL_MS = 200
+/** Events after which a bridge waiting to be replaced may have gone idle; an /events poll that timed out with none counts too. */
+const SETTLING = new Set(['turn.completed', 'approval.closed', 'session.closed'])
+export const VERSION_TOAST = 'The trafficctl plugin was updated while Codex is working. Its bridge moves to the new version once no Codex turn runs and no approval waits.'
 
 const UNKNOWN: Availability = { state: 'unknown', reason: null, retryAfter: null }
 const generation = atom({ plugin: 'trafficctl', key: 'generation' } as const, 0)
@@ -25,6 +32,7 @@ const bridge = atom({ plugin: 'trafficctl', key: 'bridge' } as const, null, { sh
 const cursor = atom({ plugin: 'trafficctl', key: 'events' } as const, { pid: 0, seq: 0 }, { shape: 'events-1' })
 const availability = atom({ plugin: 'trafficctl', key: 'availability' } as const, UNKNOWN, { shape: 'availability-1' })
 const WARNED = { plugin: 'trafficctl', key: 'versionWarnedPid' } as const
+const launchedBy = atom({ plugin: 'trafficctl', key: 'launchedBy' } as const, '')
 
 const failed = (message: string): BridgeFailed => ({ ok: false, error: 'bridge_failed', message })
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -60,14 +68,23 @@ async function health($: EngineInterface, socketPath: string): Promise<Reply | u
   return await request($, socketPath, 'GET', '/health').catch(() => undefined)
 }
 
-/** Runs the launcher, which exits once the bridge's socket accepts (plan 7.1). */
+let pluginVersion: string | undefined
+async function ownVersion($: EngineInterface): Promise<string> {
+  pluginVersion ??= (JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version: string }).version
+  return pluginVersion
+}
+
+/** Runs the launcher, which exits once the bridge's socket accepts (plan 7.1), and notes the bridge as this plugin version's own. */
 async function launch($: EngineInterface, at: Place): Promise<BridgeFailed | undefined> {
   const argv = ['node', `${$.plugin.root}/bridge/dist/src/launch.js`, '--socket', at.socketPath, '--session', at.sessionId, '--state-dir', at.stateDir]
   try {
     const out = await $.process.run(argv, { timeoutMs: LAUNCH_TIMEOUT_MS })
     if (out.exitCode !== 0) return failed(out.stderr.trim() || `the bridge launcher exited with code ${out.exitCode}`)
     const printed: unknown = JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '')
-    if (typeof (printed as { pid?: unknown } | null)?.pid !== 'number') return failed(`the bridge launcher printed no pid: ${out.stdout.trim()}`)
+    const pid = (printed as { pid?: unknown } | null)?.pid
+    if (typeof pid !== 'number') return failed(`the bridge launcher printed no pid: ${out.stdout.trim()}`)
+    const version = await ownVersion($).catch(() => undefined)
+    if (version !== undefined) await update($, launchedBy, () => `${pid} ${version}`)
     return undefined
   } catch (err) {
     return failed(`the bridge launcher failed: ${text(err)}`)
@@ -93,39 +110,80 @@ async function setAvailability($: EngineInterface, codex: unknown): Promise<void
   if (now.state !== next.state || now.reason !== next.reason || now.retryAfter !== next.retryAfter) await update($, availability, () => next)
 }
 
-let pluginVersion: string | undefined
-
-/** A bridge older or newer than plugin.json gets one toast per bridge pid; no relaunch (plan 7.3). */
-async function checkVersion($: EngineInterface, record: BridgeRecord): Promise<void> {
-  try {
-    pluginVersion ??= (JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version: string }).version
-    if (record.version === pluginVersion) return
-    const warned = await $.state.get(WARNED)
-    if (warned.value === record.pid) return
-    const { isSet } = await $.state.set(WARNED, record.pid, { ifVersion: warned.version })
-    if (isSet) $.ui.toast(VERSION_TOAST)
-  } catch (err) {
-    $.ui.log(`the bridge version check failed: ${text(err)}`, { to: 'debug' })
-  }
-}
-
 /** Takes a bridge that answered /health as this session's own. */
 async function adopt($: EngineInterface, at: Pick<Place, 'sessionId' | 'socketPath'>, alive: Reply): Promise<void> {
   const record: BridgeRecord = { sessionId: at.sessionId, socketPath: at.socketPath, pid: Number(alive.pid), version: String(alive.version) }
   await update($, bridge, () => record)
   await setAvailability($, alive.codex)
-  await checkVersion($, record)
 }
 
-async function ensureOnce($: EngineInterface): Promise<Ensured> {
+/** The pid of a bridge kept, though of another version, because Codex was busy: the /events loop replaces it at the first idle moment. */
+let outdatedPid: number | undefined
+
+/** Another version than plugin.json's, and not launched by this plugin version (whose own bridge cannot be newer than it is). */
+async function isOutdated($: EngineInterface, alive: Reply): Promise<boolean> {
+  try {
+    const version = await ownVersion($)
+    return String(alive.version) !== version && (await read($, launchedBy)) !== `${String(alive.pid)} ${version}`
+  } catch (err) {
+    $.ui.log(`the bridge version check failed: ${text(err)}`, { to: 'debug' })
+    return false
+  }
+}
+
+/** No Codex turn running, a subagent's included, and no approval open: what a relaunch waits for. */
+async function isIdle($: EngineInterface, socketPath: string): Promise<boolean> {
+  const status = await request($, socketPath, 'GET', '/status?all=true').catch(() => undefined)
+  const busy = (state: unknown): boolean => state === 'running' || String(state).startsWith('needs_')
+  const sessions = (status?.sessions ?? []) as { state?: unknown; subagents?: { state?: unknown }[] }[]
+  return status?.ok === true && ((status.approvals ?? []) as unknown[]).length === 0 &&
+    !sessions.some((r) => busy(r.state) || (r.subagents ?? []).some((sub) => busy(sub.state)))
+}
+
+/**
+ * An outdated bridge (plan 7.3): while Codex is busy it is kept, with one toast per
+ * bridge pid. Idle, it is asked to exit, without interrupting anything, and this
+ * plugin's bridge is launched on the same state folder, which restores its sessions
+ * and their owners from summary.json. Returns the /health of the bridge to adopt.
+ */
+async function replace($: EngineInterface, at: Place, old: Reply): Promise<Reply | BridgeFailed> {
+  const pid = Number(old.pid)
+  if (!(await isIdle($, at.socketPath))) {
+    outdatedPid = pid
+    const warned = await $.state.get(WARNED)
+    if (warned.value !== pid && (await $.state.set(WARNED, pid, { ifVersion: warned.version })).isSet) $.ui.toast(VERSION_TOAST)
+    return old
+  }
+  $.ui.log(`replacing bridge ${pid} (version ${String(old.version)}) with this plugin's`, { to: 'debug' })
+  await update($, bridge, () => null) // calls meanwhile wait on this ensureBridge
+  await request($, at.socketPath, 'POST', '/shutdown', { interrupt: false }).catch(() => undefined)
+  // /snapshot, not /health, asks whether it is still there: /health would start its app-server again.
+  for (let waited = 0; await request($, at.socketPath, 'GET', '/snapshot').then(() => true, () => false); waited += GONE_POLL_MS) {
+    if (waited >= GONE_MS) {
+      $.ui.log(`bridge ${pid} did not exit after /shutdown; it is kept`, { to: 'debug' })
+      return old
+    }
+    await $.clock.sleep(GONE_POLL_MS)
+  }
+  outdatedPid = undefined
+  const launchFailed = await launch($, at)
+  return (await health($, at.socketPath)) ?? launchFailed ?? failed(`the bridge started but nothing answers on ${at.socketPath}`)
+}
+
+async function ensureOnce($: EngineInterface, answered?: Reply): Promise<Ensured> {
   try {
     const at = await place($)
-    let alive = await health($, at.socketPath)
+    let alive = answered ?? await health($, at.socketPath)
     if (alive === undefined) {
       const launchFailed = await launch($, at)
       // Asked again even after a failed launch: another copy of the module may have won the race.
       alive = await health($, at.socketPath)
       if (alive === undefined) return launchFailed ?? failed(`the bridge started but nothing answers on ${at.socketPath}`)
+    }
+    if (alive.ok && (await isOutdated($, alive))) {
+      const fresh = await replace($, at, alive)
+      if (!fresh.ok) return failed(`replacing the bridge of version ${String(alive.version)} failed: ${fresh.message ?? fresh.error ?? 'no reason given'}`)
+      alive = fresh
     }
     if (!alive.ok) return failed(`the bridge's /health failed: ${alive.message ?? alive.error ?? 'no reason given'}`)
     await adopt($, at, alive)
@@ -137,9 +195,9 @@ async function ensureOnce($: EngineInterface): Promise<Ensured> {
 
 let pending: Promise<Ensured> | undefined
 
-/** This session's bridge: the one answering on its socket, else one launch. Callers at once share it. */
-export function ensureBridge($: EngineInterface): Promise<Ensured> {
-  pending ??= ensureOnce($).finally(() => (pending = undefined))
+/** This session's bridge: the one answering on its socket (`answered`, when its /health is in hand), else one launch. Callers at once share it. */
+export function ensureBridge($: EngineInterface, answered?: Reply): Promise<Ensured> {
+  pending ??= ensureOnce($, answered).finally(() => (pending = undefined))
   return pending
 }
 
@@ -209,6 +267,8 @@ export async function startEventLoop($: EngineInterface, onEvents: OnEvents, onS
     if (codexState !== undefined) await setAvailability($, codexState)
     if (events.length > 0) await onEvents(events)
     await update($, cursor, () => ({ pid: known.pid, seq: Number(reply.next) }))
+    // A bridge kept because Codex was busy is replaced at the first idle moment; the next poll then reads the new one's /snapshot.
+    if (outdatedPid === known.pid && (events.length === 0 || events.some((e) => SETTLING.has(e.type)))) await ensureBridge($)
     return true
   }
 
@@ -225,12 +285,18 @@ export async function startEventLoop($: EngineInterface, onEvents: OnEvents, onS
   $.clock.after(0, () => void tick())
 }
 
-/** Plugin reload (plan 7.3): a bridge already answering for this session is taken up and followed again. True when one answered. */
+/**
+ * Plugin reload (plan 7.3): a bridge already answering for this session is taken up,
+ * or replaced when the reload brought a new version, and followed again. True when one answered.
+ */
 export async function resume($: EngineInterface, onEvents: OnEvents, onSnapshot?: (snapshot: Reply) => unknown): Promise<boolean> {
-  const at = await place($)
-  const alive = await health($, at.socketPath)
+  const alive = await health($, (await place($)).socketPath)
   if (alive?.ok !== true) return false
-  await adopt($, at, alive)
+  const ensured = await ensureBridge($, alive)
+  if (!ensured.ok) {
+    $.ui.log(`taking up the bridge failed: ${ensured.message}`, { to: 'debug' })
+    return false
+  }
   await startEventLoop($, onEvents, onSnapshot)
   return true
 }

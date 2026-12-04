@@ -21,6 +21,7 @@ type Sub = { thread_id: string; nickname: string | null; role: string | null; st
 type Report = {
   session_id: string; thread_id: string; name: string | null; owner: string; state: string; model: string | null; effort: string | null
   cwd: string; last_activity: string | null; tokens?: { total: number; context_window: number }; subagents?: Sub[]; mark?: string
+  started_at?: string; ended_at?: string | null // a restored session's, when its saved summary gave them
 }
 
 const MAIN: GraphNode = { id: 'main', kind: 'main', label: 'main', status: 'idle', startedAt: 0, approvals: 0 }
@@ -260,14 +261,16 @@ export function reduceSnapshot(g: Graph, snapshot: { seq?: unknown; codex?: unkn
     const id = codexNode(r.thread_id)
     const before = next.nodes.find((n) => n.id === id)
     const ended = r.state === 'closed' && before !== undefined && isFinished(before.status)
-    // Finished before this graph first saw it, as a restored session is: its start is not known here, so no Elapsed.
+    // New to this graph, as a restored session is: its start and end are the bridge's, and with no start known it shows no Elapsed.
     const isOld = before === undefined && isFinished(SESSION[r.state] ?? 'working')
+    const [started, endedAt] = [Date.parse(r.started_at ?? ''), Date.parse(r.ended_at ?? '')]
+    const since = before !== undefined ? {} : started ? { startedAt: started } : isOld ? { startedAt: 0 } : {}
     listed.add(id)
     next = put(next, id, {
       kind: 'codex', owner: r.owner, label: r.name ?? r.session_id, sessionId: r.session_id, status: ended ? before.status : SESSION[r.state] ?? 'working',
       model: r.model ?? undefined, effort: r.effort ?? undefined, cwd: r.cwd, activity: r.last_activity ?? undefined,
-      tokens: before?.tokens ?? r.tokens?.total, contextWindow: r.tokens?.context_window || undefined, ...(isOld ? { startedAt: 0 } : {}),
-    }, now)
+      tokens: before?.tokens ?? r.tokens?.total, contextWindow: r.tokens?.context_window || undefined, ...since,
+    }, isOld && endedAt ? endedAt : now)
     next = marked(next, id, r.mark)
     for (const s of r.subagents ?? []) {
       listed.add(codexNode(s.thread_id))
@@ -392,6 +395,11 @@ export async function graphRestore($: EngineInterface, agents: readonly FoundAge
   await change($, (g, now) => reduceRestoredAgents(g, agents, now))
   const listed = await $.agent.list().catch(() => [])
   if (listed.length > 0) await change($, (g, now) => reduceAgentList(g, listed, now))
+}
+
+/** After a reload (restore.ts): stopped Claude agents judged again from their own transcripts. Their end holds as a report's does. */
+export async function graphJudged($: EngineInterface, ends: readonly { id: string; status: NodeStatus }[]): Promise<void> {
+  if (ends.length > 0) await change($, (g, now) => ends.reduce((next, e) => put(next, e.id, { status: e.status, reportedAt: now }, now), g))
 }
 
 /** From agents.ts's agent.spawn hook, since a plugin hooks an event once. */

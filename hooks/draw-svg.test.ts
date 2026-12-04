@@ -90,6 +90,10 @@ test('kinds and states: Codex subagents dashed, working dots and edges move, fin
   ])
   expect([count(src, 'class="ring"'), count(src, 'class="edge k-claude live"'), count(src, 'class="edge k-codex live"')]).toEqual([1, 1, 2])
   expect(src).toContain('<text class="meta" x="12" y="50">failed · worker</text>')
+  // A restored session's mark, as the cards and the terminal's boxes show it.
+  const gpt = { model: 'gpt-6', effort: undefined }
+  const marked = [node('main', undefined, 'main', 'idle'), node('c1', 'main', 'codex', 'stopped', { mark: 'deleted', ...gpt }), node('c2', 'main', 'codex', 'done', { mark: 'archived', ...gpt })]
+  expect([...svgSource(roomyLayout(marked, 200, SVG_LAYOUT, SVG_WIDEST), marked).matchAll(/<text class="meta"[^>]*>([^<]*)</g)].map((m) => m[1])).toEqual(['model-x High', 'stopped · deleted · GPT 6', 'archived · GPT 6'])
 })
 
 test('boxes widen from 18 to 28 cells while the tree fits; the label is cut after a word and the model is in words', () => {

@@ -42,7 +42,7 @@ export function restoreAgentTree(agents: unknown): boolean {
     typeof a?.id === 'string' && (a.parentId == null || typeof a.parentId === 'string'))
   for (const { id, parentId } of listed) if (!parents.has(id)) addAgent(id, parentId ?? undefined)
   const same = parents.size === listed.length && listed.every(({ id, parentId }) => parents.get(id) === (parentId ?? null))
-  if (same) posted = changes
+  posted = same ? changes : -1 // a bridge that replaced an older one starts with no tree, so it is posted again
   return same
 }
 

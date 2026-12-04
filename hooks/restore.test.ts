@@ -13,7 +13,8 @@ const STATE = `/home/u/.local/state/claude-trafficctl/${SESSION}`
 const TOKENS = { input: 14_909, cached_input: 11_648, output: 5, reasoning: 0, total: 14_914, context_window: 258_400 }
 const SAVED = [
   { session_id: 'cx-1', thread_id: 'thr-1', name: 'fix-dates', owner: 'a2', state: 'completed', model: 'gpt-6.2-sol', effort: 'low', cwd: '/home/u/repo', tokens: TOKENS,
-    final_message: 'Done.', log_path: null, commands: [{ command: 'npm test', exit_code: 0 }], files_changed: [{ path: 'src/date.ts', kind: 'update', added: 2, removed: 1 }], mark: 'deleted' },
+    final_message: 'Done.', log_path: null, commands: [{ command: 'npm test', exit_code: 0 }], files_changed: [{ path: 'src/date.ts', kind: 'update', added: 2, removed: 1 }], mark: 'deleted',
+    started_at: '2026-12-01T10:00:00.000Z', ended_at: '2026-12-01T10:12:30.000Z' },
   { session_id: 'cx-2', thread_id: 'thr-2', name: 'lint', owner: 'main', state: 'interrupted', cwd: '/home/u/repo', tokens: TOKENS, final_message: null, log_path: null },
 ]
 const PANE = { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} } as const
@@ -25,7 +26,8 @@ const codex = (tool: string, answer: object): ToolUseSummary => ({ tool_use_id: 
 const notice = (id: string, status: string): SessionMessage =>
   ({ role: 'user', text: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n</task-notification>`, toolUses: [] })
 
-async function boot($: Engine, on: On, w0: { saved?: boolean; codex?: boolean; transcripts?: Record<string, SessionMessage[]>; sessions?: object[] } = {}) {
+type Boot = { saved?: boolean; codex?: boolean; transcripts?: Record<string, SessionMessage[]>; sessions?: object[]; listed?: object[] }
+async function boot($: Engine, on: On, w0: Boot = {}) {
   const clock = mock.clock(on)
   const w = { up: false, runs: [] as string[], fetches: [] as string[], writes: [] as Graph[], tools: [] as string[], queued: [] as object[], held: [] as (() => void)[] }
   const codexState = w0.codex === false ? { state: 'unavailable', reason: 'codex app-server did not start: spawn codex ENOENT' } : { state: 'ready' }
@@ -39,7 +41,7 @@ async function boot($: Engine, on: On, w0: { saved?: boolean; codex?: boolean; t
     return { value: [{ name: 'cx-1', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }, { name: 'bridge.log', kind: 'file', size: 0, mtimeMs: 0, isLink: false }] }
   })
   on('session.messages', (_, e) => ({ value: w0.transcripts?.[(e as { agentId?: string }).agentId ?? 'main'] ?? [] }))
-  on('agent.list', () => ({ value: [] }))
+  on('agent.list', () => ({ value: (w0.listed ?? []) as never }))
   on('ui.log', () => ({ value: undefined }))
   on('tool.register', (_, e) => (w.tools.push(e.name), { value: { tool: `mcp__trafficctl__${e.name}` } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -106,9 +108,12 @@ test('a restart with saved files: Claude agents come back from the history, fini
   await ui.press({ key: 'c:thr-1' })
   expect((await texts(ui)).filter((t) => t.startsWith('fix-dates ·'))).toEqual(['fix-dates · Codex session · done · deleted'])
   expect(await rows(ui, /^(Tokens|Elapsed|Codex|Last message|Resume)$/)).toEqual([
-    'Tokens       14.9k of 258.4k', 'Codex        Session deleted in Codex; its saved summary is shown', 'Last message Done.',
+    'Tokens       14.9k of 258.4k', 'Elapsed      12m', 'Codex        Session deleted in Codex; its saved summary is shown', 'Last message Done.',
   ])
-  // The card says so too, and a restored session shows no Elapsed, since its start is not known.
+  // The card says so too; Elapsed comes from the saved summary's start and end, and a session saved with no start shows none.
+  await ui.press({ key: 'c:thr-2' })
+  expect(await rows(ui, /^Elapsed$/)).toEqual([])
+  await ui.press({ key: 'c:thr-1' })
   expect((await texts(ui)).some((t) => t.startsWith('done') && t.includes('deleted'))).toBe(true)
   await ui.press({ key: 'show-transcript' })
   expect((await texts(ui)).slice((await texts(ui)).indexOf('Transcript'))).toEqual(['Transcript', 'Session deleted'])
@@ -186,4 +191,23 @@ test('a background agent whose end its parent\'s rows do not show is judged from
   expect(w.writes.at(-1)?.nodes.slice(1).map((n) => [n.id, n.status])).toEqual([
     ['a:aplan', 'done'], ['a:aroman', 'done'], ['a:aquiet', 'done'], ['a:acut', 'stopped'], ['a:anoted', 'done'],
   ])
+})
+
+test('a reload judges stopped agents again from their own transcripts, past an older version\'s judgement; one the list shows running is left', async ($, on) => {
+  const launched = (id: string) => agent(id, { description: id }, { status: 'async_launched' })
+  const brief = { role: 'user' as const, text: 'You manage one workstream.', toolUses: [] }
+  const transcripts: Record<string, SessionMessage[]> = { main: [said(launched('aplan'), launched('acut'), launched('alive'))], aplan: [brief], acut: [brief], alive: [brief] }
+  const w0: Boot = { transcripts }
+  const { w, clock } = await boot($, on, w0)
+  expect(w.writes.at(-1)?.nodes.slice(1).map((n) => n.status)).toEqual(['stopped', 'stopped', 'stopped'])
+
+  // Since then the planner handed back and a later look sees it; the list shows one agent running again.
+  transcripts.aplan!.push(said({ tool_use_id: 'h1', tool: 'SubagentHandback', input: { message: 'Plan.' } }))
+  transcripts.alive!.push({ role: 'assistant', text: 'Done.', toolUses: [] })
+  transcripts.acut!.push(said({ tool_use_id: 'b1', tool: 'Bash', input: { command: 'npm test' } }))
+  w0.listed = [{ id: 'alive', status: 'running', description: 'alive', label: 'alive', type: 'general-purpose', startTime: 0 }]
+  await $.session.start({ cwd: '/home/u/repo', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  await clock.advance(1000)
+  expect(w.writes.at(-1)?.nodes.slice(1).map((n) => [n.id, n.status])).toEqual([['a:aplan', 'done'], ['a:acut', 'stopped'], ['a:alive', 'stopped']])
 })

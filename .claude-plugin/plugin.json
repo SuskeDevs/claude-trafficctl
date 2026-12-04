@@ -8,6 +8,7 @@
   "homepage": "https://github.com/SuskeDevs/claude-trafficctl",
   "repository": "https://github.com/SuskeDevs/claude-trafficctl",
   "license": "MIT",
+  "icon": "./assets/icon.png",
   "types": "./types/index.d.ts",
   "userConfig": {
     "approvalSeconds": {

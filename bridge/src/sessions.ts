@@ -36,6 +36,8 @@ export type SessionReport = {
   final_message_truncated: boolean; log_path: string | null; files_changed: FileChanged[]; error: ErrorInfo | null
   commands: { command: string; exit_code: number | null }[]; tokens: Tokens; duration_s: number; subagents: Subagent[]; last_activity: string | null
   mark?: Mark
+  /** A session restored from a summary that gave its start: when it started and last ended, for the pane's Elapsed. */
+  started_at?: string; ended_at?: string | null
 }
 /** summary.json beside a session's events.jsonl: its report, and what a restore needs that the report leaves out. */
 export type SessionSummary = SessionReport & {
@@ -95,6 +97,7 @@ type Session = {
   quiet?: true // restored, and no turn since: /wait does not hand its old end out again
   mark?: Mark
   history?: string // the folder an earlier bridge kept this session's events in
+  startKnown?: true // restored from a summary that gave its start
 }
 
 function toError(error: TurnError | null | undefined): ErrorInfo {
@@ -180,6 +183,7 @@ export function createSessions(
       ...s.r, tokens, files_changed: [...s.files.values()], subagents: [...s.subs.values()].map((sub) => ({ ...sub })),
       final_message: message?.slice(0, 12_000) ?? null, final_message_truncated: (message?.length ?? 0) > 12_000,
       duration_s: Math.round(((s.endedAt ?? now()) - s.turnStartedAt) / 1000), ...(s.mark === undefined ? {} : { mark: s.mark }),
+      ...(s.startKnown ? { started_at: iso(s.createdAt) as string, ended_at: s.ended ? iso(s.endedAt ?? s.createdAt) : null } : {}),
     }
   }
 
@@ -503,6 +507,7 @@ export function createSessions(
       subs: new Map(subs), flags: new Map(), usage: new Map(used ? [[threadId, used]] : []), collabs: new Set(),
       tier: saved.service_tier ?? null, worktree: saved.worktree ?? null, commandCount: saved.command_count ?? r.commands.length, mark: saved.mark,
       history: sessionFolder(saved.history_dir ?? (r.log_path === null ? undefined : dirname(r.log_path))),
+      ...(Date.parse(saved.started_at ?? '') ? { startKnown: true as const } : {}),
     }
     sessions.set(id, s)
     for (const thread of [threadId, ...s.subs.keys()]) byThread.set(thread, s)

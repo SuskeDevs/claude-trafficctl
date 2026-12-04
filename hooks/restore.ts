@@ -12,7 +12,7 @@ import type { EngineInterface, SessionMessage } from 'claude-code'
 import type { NodeStatus } from '../types'
 import type { OnEvents, Reply } from './bridge-client'
 import { call, ensureBridge, hasSavedSessions, startEventLoop } from './bridge-client'
-import { graphRestore } from './graph'
+import { graphJudged, graphRestore, readGraph } from './graph'
 
 /** A Claude agent the history names, finished. `open`: its end is judged from its own transcript, since its parent's says nothing. */
 export type FoundAgent = {
@@ -124,4 +124,22 @@ export async function restoreSession($: EngineInterface, bridgeUp: boolean, onEv
     if (!reply.ok) $.ui.log(`handing the bridge the sessions from the history failed: ${reply.message ?? reply.error}`, { to: 'debug' })
   }
   await startEventLoop($, onEvents, onSnapshot)
+}
+
+/**
+ * A plugin reload keeps the graph, so ends an older version judged stay. Each
+ * Claude agent shown stopped that the agent list does not show running or
+ * killed is judged again from its own transcript; only those are read.
+ */
+export async function recheckStopped($: EngineInterface): Promise<void> {
+  const listed = new Map((await $.agent.list().catch(() => [])).map((a) => [`a:${a.id}`, a.status]))
+  const stopped = (await readGraph($)).nodes.filter((n) => n.kind === 'claude' && n.status === 'stopped' &&
+    !['pending', 'running', 'waiting', 'killed'].includes(listed.get(n.id) ?? ''))
+  const ends: { id: string; status: NodeStatus }[] = []
+  for (const n of stopped) {
+    const read = await $.session.messages({ agentId: n.id.slice(2) }).catch(() => [])
+    const status = Array.isArray(read) && read.length > 0 ? endOf(read) : 'stopped'
+    if (status !== 'stopped') ends.push({ id: n.id, status })
+  }
+  await graphJudged($, ends)
 }

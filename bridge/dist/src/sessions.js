@@ -97,6 +97,7 @@ export function createSessions(client, options) {
             ...s.r, tokens, files_changed: [...s.files.values()], subagents: [...s.subs.values()].map((sub) => ({ ...sub })),
             final_message: message?.slice(0, 12_000) ?? null, final_message_truncated: (message?.length ?? 0) > 12_000,
             duration_s: Math.round(((s.endedAt ?? now()) - s.turnStartedAt) / 1000), ...(s.mark === undefined ? {} : { mark: s.mark }),
+            ...(s.startKnown ? { started_at: iso(s.createdAt), ended_at: s.ended ? iso(s.endedAt ?? s.createdAt) : null } : {}),
         };
     }
     function persist(s) {
@@ -449,6 +450,7 @@ export function createSessions(client, options) {
             subs: new Map(subs), flags: new Map(), usage: new Map(used ? [[threadId, used]] : []), collabs: new Set(),
             tier: saved.service_tier ?? null, worktree: saved.worktree ?? null, commandCount: saved.command_count ?? r.commands.length, mark: saved.mark,
             history: sessionFolder(saved.history_dir ?? (r.log_path === null ? undefined : dirname(r.log_path))),
+            ...(Date.parse(saved.started_at ?? '') ? { startKnown: true } : {}),
         };
         sessions.set(id, s);
         for (const thread of [threadId, ...s.subs.keys()])

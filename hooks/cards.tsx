@@ -1,10 +1,12 @@
 // The desktop app's drawing of the swarm graph (plan 11.3, findings 9 and 19): a
 // native card per node, Box and Text in the app's own font and theme keys, so
-// labels wrap instead of shrinking with a picture. A card's first row holds the
-// kind's icon, its short label (boxLabel) and a status glyph; its second, the
-// status in words, the model and effort, and any approval waiting. The label and
-// the status line are plain Buttons that pick the node, as the list rows do on
-// the other surfaces, and the card lights its outline under the pointer.
+// text stays readable instead of shrinking with a picture. A card's first row
+// holds the kind's icon, its short label (boxLabel) and a status glyph; its
+// second, the status in words, the model and effort; a third, any approval
+// waiting. Each line is a plain Button that picks the node, as the list rows do
+// on the other surfaces, and the card lights its outline under the pointer. A
+// desktop draws a native button on one line, so each line is cut after a word to
+// the card's width, and the card hides anything that still runs past its edge.
 // Children hang under their parent from thin lines, as in a file tree: a rail
 // down the children and a branch to each card's title line, the last child's
 // rail ending at its branch. Box has no border on one side alone, so each line is
@@ -20,7 +22,7 @@ import type { BoxProps, ButtonProps, ElementConstructor, RenderElement, SvgProps
 import type { Graph, GraphNode } from '../types'
 import { kindClass } from './draw-svg'
 import type { Icons } from './draw-svg'
-import { KIND_LABEL, STATUS_LABEL, boxLabel, glyphOf, kindGlyph, secondLine, treeRows } from './draw-text'
+import { KIND_LABEL, STATUS_LABEL, boxLabel, fitWords, glyphOf, kindGlyph, secondLine, treeRows } from './draw-text'
 import { isFinished } from './graph'
 
 export type CardElements = {
@@ -29,8 +31,10 @@ export type CardElements = {
 /** What the cards need of the pane: its width in cells, what picking a node does, and each node's hotkey. */
 export type CardLayout = { columns: number; pick: (id: string) => unknown; hotkey?: (id: string) => string | undefined }
 
-/** The longest label a card shows; the detail has the full one. */
-export const CARD_LABEL_MOST = 60
+/** A card's border and side padding, in cells, and what its label row holds beside the label: the icon, two gaps, the status glyph and a hotkey's badge. */
+const FRAME = 4
+const BESIDE_LABEL = 5
+const HOTKEY_BADGE = 3
 /** A card's width in cells, at most and at least. */
 const CARD_MOST = 36
 const CARD_LEAST = 16
@@ -76,31 +80,38 @@ export function branches(nodes: readonly GraphNode[]): Branch[] {
 
 type Drawn = { selectedId: string | undefined; elements: CardElements; icons: Icons | undefined; layout: CardLayout; step: number }
 
-/** A card `width` cells wide: its label and its status line are each a plain Button that picks the node, under the node's key and `<key>:status`. */
+/**
+ * A card `width` cells wide. Its label, its status line and any approvals waiting are each a plain
+ * Button that picks the node, under the node's key, `<key>:status` and `<key>:open`, cut to the room inside the card.
+ */
 function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, Svg, Button }, icons, layout }: Drawn): RenderElement {
   const icon = icons?.[kindClass(n.kind)] ?? ''
   const [ended, selected] = [isFinished(n.status), n.id === selectedId]
-  const meta = secondLine(n)
-  const open = n.approvals > 0 ? `${n.approvals} approval${n.approvals === 1 ? '' : 's'} waiting` : ''
   const hotkey = layout.hotkey?.(n.id)
+  const room = width - FRAME
+  const status = fitWords(STATUS_LABEL[n.status], room)
+  const left = room - [...status].length - 3 // after " · "
+  const meta = left < 6 || status !== STATUS_LABEL[n.status] || secondLine(n) === '' ? '' : ` · ${fitWords(secondLine(n), left)}`
+  const open = n.approvals > 0 ? fitWords(`${n.approvals} approval${n.approvals === 1 ? '' : 's'} waiting`, room) : ''
   const pick = () => layout.pick(n.id)
   return (
     <Box
       key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={selected ? SELECTED : outline(n)} borderDimColor={ended && !selected}
-      borderStyle={n.kind === 'codex-sub' ? 'dashed' : 'round'} hover={{ borderColor: 'text', borderDimColor: false }}
+      borderStyle={n.kind === 'codex-sub' ? 'dashed' : 'round'} hover={{ borderColor: 'text', borderDimColor: false }} overflow="hidden"
     >
       <Box flexDirection="row" alignItems="flex-start" gap={1}>
         {icon === '' ? <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text> : <Svg source={icon} alt={KIND_LABEL[n.kind]} width={16} height={16} />}
-        <Box flexGrow={1} flexShrink={1}>
-          <Button key={n.id} plain {...(hotkey === undefined ? {} : { hotkey })} onPress={pick}><Text bold wrap="wrap" dimColor={ended}>{boxLabel(n, CARD_LABEL_MOST)}</Text></Button>
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Button key={n.id} plain {...(hotkey === undefined ? {} : { hotkey })} onPress={pick}>
+            <Text bold wrap="truncate-end" dimColor={ended}>{boxLabel(n, room - BESIDE_LABEL - (hotkey === undefined ? 0 : HOTKEY_BADGE))}</Text>
+          </Button>
         </Box>
         <Text color={statusKey(n)}>{glyphOf(n)}</Text>
       </Box>
       <Button key={`${n.id}:status`} plain onPress={pick}>
-        <Text color={statusKey(n)}>{STATUS_LABEL[n.status]}</Text>
-        {meta === '' ? '' : <Text dimColor>{` · ${meta}`}</Text>}
-        {open === '' ? '' : <Text color="warning">{` · ${open}`}</Text>}
+        <Text color={statusKey(n)} wrap="truncate-end">{status}</Text>{meta === '' ? '' : <Text dimColor wrap="truncate-end">{meta}</Text>}
       </Button>
+      {open === '' ? [] : [<Button key={`${n.id}:open`} plain onPress={pick}><Text color="warning" wrap="truncate-end">{open}</Text></Button>]}
     </Box>
   )
 }

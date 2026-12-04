@@ -98,11 +98,11 @@ const cut = (text: string, most: number): string => (text.length <= most ? text 
 export const kindClass = (kind: NodeKind): keyof Icons => (kind === 'main' ? 'main' : kind === 'claude' || kind === 'workflow' ? 'claude' : 'codex')
 const amber = (n: GraphNode): boolean => n.approvals > 0 || n.status === 'needs-approval'
 
-/** The second line: what runs it, and a failure or a stop said in words. */
+/** The second line: a failure or a stop said in words, a restored session's mark (deleted, archived, unavailable), and what runs it. */
 function metaOf(n: GraphNode): string {
   const bits = n.kind === 'codex-sub' ? [n.role ?? 'subagent', n.model === undefined ? undefined : modelName(n.model)] : [runOf(n.model, n.effort)]
   const ended = n.status === 'failed' || n.status === 'stopped' ? statusWord(n.status) : undefined
-  return [ended, ...bits].filter((b): b is string => b !== undefined && b !== '').join(' · ') || KIND[n.kind]
+  return [ended, n.mark, ...bits].filter((b): b is string => b !== undefined && b !== '').join(' · ') || KIND[n.kind]
 }
 
 /**
