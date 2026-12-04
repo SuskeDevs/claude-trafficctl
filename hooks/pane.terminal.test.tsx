@@ -53,7 +53,7 @@ test('the pane draws a Raster at 80 columns and the text tree at 30, with a hotk
   expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 62, rows: 16 })
   expect(await ui.find({ type: 'Text', text: /└─/ })).toBeUndefined()
   const buttons = await ui.findAll({ type: 'Button' })
-  expect(buttons.slice(0, 4).map((b) => [b.key, b.props.hotkey])).toEqual([['main', '1'], ['a:a1', '2'], ['c:t-root', '3'], ['c:t-sub', '4']])
+  expect(buttons.filter((b) => /^(main|a:|c:)/.test(b.key ?? '')).map((b) => [b.key, b.props.hotkey])).toEqual([['main', '1'], ['a:a1', '2'], ['c:t-root', '3'], ['c:t-sub', '4']])
   await ui.unmount()
 
   ui = await mount($, { bodyColumns: 30 })
@@ -79,7 +79,7 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(await text(/Codex session ·/)).toBe('auth-refactor · Codex session · working')
   expect(await text(/^Resume/)).toBe('Resume       codex resume t-root')
   expect(await text(/^Last message/)).toBe('Last message Refactored the token check.')
-  expect(await text(/^Approval/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
+  expect(await text(/^Approval {5}/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
   expect(await text(/^Owner/)).toBe('Owner        main')
   expect(await text(/^Model/)).toBe('Model        GPT X Low (gpt-x)')
   expect(await ui.find({ type: 'Button', key: 'transcript' })).toBeUndefined()
@@ -89,8 +89,8 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(await ui.find({ type: 'Text', text: /codex resume/ })).toBeUndefined()
   await ui.press({ key: 'transcript' })
   expect(views).toEqual([{ agentId: 'a1' }])
-  // Nothing in the pane answers an approval or sends to an agent.
-  expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['transcript', 'show-transcript'])
+  // Only the Approvals section answers, and nothing sends to an agent.
+  expect((await ui.findAll({ type: 'Button' })).map((b) => b.key).filter((key) => !/^(main|a:|c:)/.test(key ?? ''))).toEqual(['approve:ap-1', 'deny:ap-1', 'transcript', 'show-transcript'])
   expect(await ui.find({ type: 'Text', text: /^Task/ })).toBeUndefined() // the label is the task already
 
   // A named agent: the name on its box and in the list, the task in full in the detail.

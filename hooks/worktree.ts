@@ -81,7 +81,7 @@ function parseWorktrees(porcelain: string): Listed[] {
 }
 
 /** Free space under `top` in GB, from `df -Pk`, or what went wrong. */
-async function freeGb($: WorktreeHost, top: string): Promise<number | string> {
+export async function freeGb($: WorktreeHost, top: string): Promise<number | string> {
   const df = await run($, ['df', '-Pk', top])
   if (df.exitCode !== 0) return `df failed: ${said(df)}`
   // Size, used, available and capacity sit between the file system's name and

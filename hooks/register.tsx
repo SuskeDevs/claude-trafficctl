@@ -2,6 +2,7 @@ import type { Register } from 'claude-code'
 import { addAgentHooks, forgetBridge } from './agents'
 import { addBandHook } from './band'
 import { newGeneration, resume, shutdown } from './bridge-client'
+import { loadCleared, resetCleared } from './cleared'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
 import { addGraphHooks, readGraph, resetGraph, resumeGraph } from './graph'
@@ -24,6 +25,7 @@ export const register: Register = (on, options) => {
     // agents are judged again. A new process, a restart or a resume, starts with main alone, and
     // the history rebuilds the rest.
     await resumeGraph($)
+    await loadCleared($).catch((err: unknown) => $.ui.log(`reading the cleared nodes failed: ${String(err)}`, { to: 'debug' }))
     const isNew = (await readGraph($)).nodes.length <= 1
     // Off the hook, so a slow /health does not hold the session's start. The first tool
     // call launches the bridge; this takes up one already running, or one to restore.
@@ -44,12 +46,13 @@ export const register: Register = (on, options) => {
     forgetBridge()
     await resetGraph($)
     await resetPane($)
+    await resetCleared($)
     return next(e)
   })
 
   addToolHooks(on, options)
   addAgentHooks(on)
-  addCommandHooks(on)
+  addCommandHooks(on, options)
   addGraphHooks(on)
   // The pane's band-row hook only notes the terminal's size and passes on, so it goes before the band's, which answers without passing on.
   addPaneHooks(on)

@@ -301,6 +301,23 @@ export async function resume($: EngineInterface, onEvents: OnEvents, onSnapshot?
   return true
 }
 
+/** This Claude session's state folder and the folder its socket goes in, for /trafficctl doctor and clear. */
+export async function bridgeFolders($: EngineInterface): Promise<{ stateDir: string; socketDir: string }> {
+  const { stateDir, socketPath } = await place($)
+  return { stateDir, socketDir: socketPath.slice(0, socketPath.lastIndexOf('/')) }
+}
+
+/** For /trafficctl doctor: this session's bridge as it stands, never launched; whether it is of another version, and whether its replacement waits for Codex to go idle. */
+export async function bridgeNow($: EngineInterface): Promise<{ pid: number; version: string; outdated: boolean; pending: boolean; codex: unknown } | undefined> {
+  // /snapshot, as it starts no app-server, unlike /health.
+  const reply = await request($, (await place($)).socketPath, 'GET', '/snapshot').catch(() => undefined)
+  if (reply?.ok !== true) return undefined
+  const pid = Number(reply.pid)
+  return { pid, version: String(reply.version), outdated: await isOutdated($, reply), pending: outdatedPid === pid, codex: reply.codex }
+}
+
+export { ownVersion }
+
 /** Whether an earlier bridge left Codex sessions in this Claude session's state folder (finding 18). */
 export async function hasSavedSessions($: EngineInterface): Promise<boolean> {
   try {

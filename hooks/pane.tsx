@@ -12,15 +12,18 @@
 // terminal (View transcript), and in the pane on every surface (Show
 // transcript, transcript.tsx), as also after the main view refuses; a Codex
 // session's offers what the bridge kept of it.
-// Read-only: nothing here sends text to an agent or answers an approval.
+// While a Codex approval is open, an Approvals section at the top lists each one
+// with buttons that answer it as the person. Nothing here sends text to an agent.
+// Nodes cleared by /trafficctl clear are left out while they stay finished (cleared.ts).
 
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ElementConstructor, EngineInterface, On, SvgProps } from 'claude-code'
 import type { Graph, GraphNode } from '../types'
 import type { Approval } from './approvals'
-import { describe } from './approvals'
+import { answerAsPerson, decideByPerson, describe } from './approvals'
 import { callIfUp } from './bridge-client'
 import { statusKey, swarmCards } from './cards'
+import { clearedIds, shownGraph } from './cleared'
 import { getDefaults } from './defaults'
 import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
 import { iconPaths, iconSvg, kindClass, svgAlt, svgLayout, svgSize, svgSource } from './draw-svg'
@@ -63,10 +66,11 @@ function markLine(n: GraphNode): string | undefined {
   return n.mark === 'unavailable' ? 'Codex unavailable; restored from the saved summary' : undefined
 }
 
-function counts(g: Graph): string {
+function counts(g: Graph, cleared: number): string {
   const of = (test: (n: GraphNode) => boolean): number => g.nodes.filter(test).length
   const [working, done, failed, approvals] = [of((n) => isLive(n.status)), of((n) => n.status === 'done'), of((n) => n.status === 'failed'), g.approvals.length]
-  return [`${working} working`, `${approvals} approval${approvals === 1 ? '' : 's'}`, `${done} done`, ...(failed > 0 ? [`${failed} failed`] : [])].join(' · ')
+  return [`${working} working`, `${approvals} approval${approvals === 1 ? '' : 's'}`, `${done} done`, ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(cleared > 0 ? [`${cleared} cleared`] : [])].join(' · ')
 }
 
 const usage = (g: Graph): string =>
@@ -200,12 +204,13 @@ export function addPaneHooks(on: On): void {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
-    const g = await readGraph($)
+    const full = await readGraph($)
+    const g = shownGraph(full, await clearedIds($))
     const picked = await read($, selected)
     const node = g.nodes.find((n) => n.id === picked) ?? g.nodes[0]
     const [use, defaults] = [usage(g), await defaultsLine($)]
     const header = [
-      <Text wrap="wrap"><Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g)}</Text></Text>,
+      <Text wrap="wrap"><Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g, full.nodes.length - g.nodes.length)}</Text></Text>,
       ...(use === '' && defaults === '' ? [] : [
         <Text wrap="wrap"><Text color="suggestion">{use}</Text>{use === '' || defaults === '' ? '' : '  '}<Text dimColor>{defaults}</Text></Text>,
       ]),
@@ -263,7 +268,29 @@ export function addPaneHooks(on: On): void {
     })
     // The main view switches to an agent on the terminal alone; the desktop app has none to switch.
     const agent = node === undefined || e.surface !== 'terminal' ? undefined : await listedAgent($, node)
-    const status = node !== undefined && isCodex(node) ? ((await callIfUp($, 'GET', '/status?all=true')) as Status | undefined) : undefined
+    const status = (node !== undefined && isCodex(node)) || g.approvals.length > 0 ? ((await callIfUp($, 'GET', '/status?all=true')) as Status | undefined) : undefined
+    // Each open approval with who owns it and how long it has waited, and the answers Codex offers, given as the person.
+    const owner = (id: string): string => (id === 'main' ? 'main' : full.nodes.find((n) => n.id === `a:${id}`)?.label ?? id)
+    const answer = (a: Approval, decision: 'approve' | 'approve_for_session' | 'deny') => async () => $.ui.toast(await answerAsPerson($, a, decision))
+    const open = status?.approvals ?? []
+    const asks = open.length === 0 ? [] : [
+      <Box key="approvals" flexDirection="column" marginTop={1}>
+        <Text bold color="warning">{`Approvals (${open.length})`}</Text>
+        {open.map((a) => (
+          <Box key={a.approval_id} flexDirection="column" marginTop={1}>
+            <Text wrap="wrap">{describe(a)}</Text>
+            <Text dimColor wrap="wrap">{`Owned by ${owner(a.owner)} · waiting ${elapsed(a.age_s * 1000)}`}</Text>
+            <Box flexDirection="row" gap={1}>
+              {a.kind === 'question' ? [<Button key={`answer:${a.approval_id}`} onPress={() => void decideByPerson($, a, 'Asked from the Swarm pane.')}>Answer</Button>] : [
+                <Button key={`approve:${a.approval_id}`} onPress={answer(a, 'approve')}>Approve</Button>,
+                ...(a.decisions.includes('approve_for_session') ? [<Button key={`session:${a.approval_id}`} onPress={answer(a, 'approve_for_session')}>Approve for session</Button>] : []),
+                <Button key={`deny:${a.approval_id}`} onPress={answer(a, 'deny')}>Deny</Button>,
+              ]}
+            </Box>
+          </Box>
+        ))}
+      </Box>,
+    ]
     const report = node?.kind === 'codex' ? status?.sessions?.find((r) => `c:${r.thread_id}` === node.id) : undefined
     // A Claude agent's messages, or what the bridge kept of a Codex session, shown here on Show transcript.
     const showing = node !== undefined && (node.kind === 'claude' || node.kind === 'codex') && (await read($, transcriptOf)) === node.id
@@ -287,13 +314,14 @@ export function addPaneHooks(on: On): void {
         <Text><Text dimColor>{'Resume'.padEnd(13)}</Text>{`codex resume ${node.id.slice(2)}`}</Text>,
         <Button key="copy-resume" onPress={(press) => $.ui.copy({ text: `codex resume ${node.id.slice(2)}`, surface: press.surface })}>Copy</Button>,
       ] : []),
-      <Text dimColor>Read-only: agents take instructions from the agent above them, not from this pane.</Text>,
+      <Text dimColor>Agents take instructions from the agent above them, not from this pane.</Text>,
       ...shown,
     ]
     if (beside) {
       return (
         <Box flexDirection="column">
           {header}
+          {asks}
           <Box flexDirection="row" marginTop={1} gap={2}>
             <Box key="tree" flexDirection="column" width={TREE_COLUMNS} flexShrink={0}>{drawing}</Box>
             <Box key="details" flexDirection="column" flexGrow={1} flexShrink={1}>{detail}</Box>
@@ -304,6 +332,7 @@ export function addPaneHooks(on: On): void {
     return (
       <Box flexDirection="column">
         {header}
+        {asks}
         <Box flexDirection="column" marginTop={1}>{drawing}</Box>
         {list.length === 0 ? [] : [<Box flexDirection="column" marginTop={1}>{list}</Box>]}
         <Box flexDirection="column" marginTop={1}>{detail}</Box>

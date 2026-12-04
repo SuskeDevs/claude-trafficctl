@@ -113,3 +113,51 @@ test('after a reload the tree comes back from the snapshot, and agents known her
   expect(restoreAgentTree([{ id: 'old2', parentId: null }, { id: 'old3', parentId: 'old2' }])).toBe(false)
   expect(agentTree()).toEqual([...tree, { id: 'old3', parentId: 'old2' }])
 })
+
+test('open approvals head the pane and its buttons answer as the person; /trafficctl approvals lists them, or says none is open', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => (toasts.push(e.text), { value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.surfaces', () => ({ value: ['terminal'] }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  const b = await bootBridge($, on)
+  const offered = { ...AP, approval_id: 'ap-2', session_id: 'cx-2', owner: 'main', from_subagent: null, kind: 'command', command: 'npm test', cwd: '/home/u/repo', files: [],
+    reason: 'Run the tests.', decisions: ['approve', 'approve_for_session', 'deny', 'escalate'], age_s: 125 }
+  let open: object[] = [AP, offered]
+  b.routes['GET /status'] = () => ({ sessions: [], approvals: open })
+  for (const id of ['ap-1', 'ap-2']) b.routes[`POST /approvals/${id}/answer`] = (body) => ({ approval_id: id, applied: body.decision === 'deny' ? 'decline' : 'accept' })
+  b.emit(['cx-1', 'cx-2'].flatMap((session, i) => [
+    { type: 'session.started', session_id: session, thread_id: `t${i + 1}`, owner: 'main', name: session },
+    { type: 'approval.opened', session_id: session, thread_id: `t${i + 1}`, approval_id: `ap-${i + 1}` },
+  ]))
+  await b.clock.advance(500)
+  const ui = await $.ui.mount({ plugin: 'trafficctl', surface: 'terminal', component: 'Pane', requestId: 'swarm',
+    props: { title: 'Swarm', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} } })
+  const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+  expect(texts.slice(texts.indexOf('Approvals (2)'), texts.indexOf('Approvals (2)') + 5)).toEqual([
+    'Approvals (2)', 'Codex session cx-1 (its subagent worker) asks to change src/a.ts.', 'Owned by a1 · waiting under 1m',
+    'Codex session cx-2 asks to run `npm test` in /home/u/repo. Codex\'s reason: Run the tests.', 'Owned by main · waiting 2m',
+  ])
+  // Approve for session only where Codex offers it.
+  expect((await ui.findAll({ type: 'Button' })).map((x) => x.key).filter((key) => key?.includes(':ap-'))).toEqual(['approve:ap-1', 'deny:ap-1', 'approve:ap-2', 'session:ap-2', 'deny:ap-2'])
+  for (const key of ['approve:ap-1', 'session:ap-2', 'deny:ap-2']) await ui.press({ key })
+  const by = (decision: string, reason: string) => ({ caller: 'main', decision, reason, by: 'person' })
+  expect([posts(b, '/approvals/ap-1/answer'), posts(b, '/approvals/ap-2/answer')]).toEqual([
+    [by('approve', 'the person approved it')], [by('approve_for_session', 'the person approved it for this session'), by('deny', 'the person declined it')],
+  ])
+  expect(toasts).toEqual(['Answered ap-1 of cx-1: accept.', 'Answered ap-2 of cx-2: accept.', 'Answered ap-2 of cx-2: decline.'])
+
+  const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
+  const listed = async () => (await $.command.run({ command: 'trafficctl', args: 'approvals', ...TYPED })).text
+  expect((await listed())?.split('\n')).toEqual([
+    '2 Codex approvals open, at the top of the Swarm pane, where its buttons answer as you.',
+    '- ap-1, owner a1, waiting 0 s: Codex session cx-1 (its subagent worker) asks to change src/a.ts.',
+    '- ap-2, owner main, waiting 125 s: Codex session cx-2 asks to run `npm test` in /home/u/repo. Codex\'s reason: Run the tests.',
+    'Opened the Swarm pane.',
+  ])
+  open = []
+  b.emit(['ap-1', 'ap-2'].map((id) => ({ type: 'approval.closed', approval_id: id })))
+  await b.clock.advance(500)
+  expect([await listed(), (await ui.findAll({ type: 'Text' })).some((t) => t.text.startsWith('Approvals'))]).toEqual(['No Codex approval is open.', false])
+  await ui.unmount()
+})

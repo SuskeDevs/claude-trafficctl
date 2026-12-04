@@ -65,6 +65,17 @@ export function decideByPerson($: EngineInterface, a: Approval, why: string): Pr
   return outcome
 }
 
+/**
+ * An answer the person gave in the Swarm pane, by 'person' as an escalation's is: only a
+ * decision Codex offers, so approve_for_session only when it offers that; the bridge
+ * never sends a policy amendment. The outcome in words, for a toast.
+ */
+export async function answerAsPerson($: EngineInterface, a: Approval, decision: 'approve' | 'approve_for_session' | 'deny'): Promise<string> {
+  if (!a.decisions.includes(decision)) return `Codex does not offer that answer for ${a.approval_id}.`
+  const reply = await call($, 'POST', `/approvals/${encodeURIComponent(a.approval_id)}/answer`, { caller: 'main', decision, reason: REASONS[decision], by: 'person' })
+  return reply.ok ? `Answered ${a.approval_id} of ${a.session_id}: ${String(reply.applied)}.` : `${a.approval_id} was not answered: ${reply.message ?? reply.error}`
+}
+
 export function setApprovalSeconds(value: number): void {
   seconds = value
 }

@@ -1,7 +1,9 @@
 import type { On, SessionMessage, ToolUseSummary } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { Graph } from '../types'
+import type { Graph, GraphNode } from '../types'
+import { shownGraph } from './cleared'
+import { COMMAND } from './commands'
 import { callTool } from './fake-bridge'
 
 // A new Claude Code process on a session that ran before (finding 18). The test
@@ -29,13 +31,17 @@ const notice = (id: string, status: string): SessionMessage =>
 type Boot = { saved?: boolean; codex?: boolean; transcripts?: Record<string, SessionMessage[]>; sessions?: object[]; listed?: object[] }
 async function boot($: Engine, on: On, w0: Boot = {}) {
   const clock = mock.clock(on)
-  const w = { up: false, runs: [] as string[], fetches: [] as string[], writes: [] as Graph[], tools: [] as string[], queued: [] as object[], held: [] as (() => void)[] }
+  const w = { up: false, runs: [] as string[], fetches: [] as string[], writes: [] as Graph[], tools: [] as string[], queued: [] as object[], held: [] as (() => void)[],
+    files: {} as Record<string, string> }
   const codexState = w0.codex === false ? { state: 'unavailable', reason: 'codex app-server did not start: spawn codex ENOENT' } : { state: 'ready' }
   const ok = (r: object, status = 200) => ({ value: { status, ok: status === 200, headers: {}, text: JSON.stringify({ ok: status === 200, ...r }) } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.id', () => ({ value: SESSION }))
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } as Record<string, string>)[e.name] }))
-  on('fs.read', (_, e) => ({ value: e.path.endsWith('.svg') ? '<svg><path d="M0 0h1z"/></svg>' : '{ "version": "0.2.0" }' }))
+  on('fs.read', (_, e) => ({ value: w.files[e.path] ?? (e.path.endsWith('.svg') ? '<svg><path d="M0 0h1z"/></svg>' : '{ "version": "0.2.0" }') }))
+  on('fs.write', (_, e) => ((w.files[e.path] = e.text), { value: undefined }))
+  on('fs.exists', () => ({ value: false }))
   on('fs.list', (_, e) => {
     if (w0.saved !== true || e.path !== STATE) throw new Error(`ENOENT: ${e.path}`)
     return { value: [{ name: 'cx-1', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }, { name: 'bridge.log', kind: 'file', size: 0, mtimeMs: 0, isLink: false }] }
@@ -210,4 +216,43 @@ test('a reload judges stopped agents again from their own transcripts, past an o
   await clock.settle()
   await clock.advance(1000)
   expect(w.writes.at(-1)?.nodes.slice(1).map((n) => [n.id, n.status])).toEqual([['a:aplan', 'done'], ['a:acut', 'stopped'], ['a:alive', 'stopped']])
+})
+
+test('clear hides finished subtrees only: a finished node over live work stays, as does one with an approval open', () => {
+  const n = (id: string, parentId: string | undefined, status: GraphNode['status']): GraphNode =>
+    ({ id, parentId, kind: id === 'main' ? 'main' : id.startsWith('c:') ? 'codex' : 'claude', label: id, status, startedAt: 0, approvals: 0 })
+  const nodes = [n('main', undefined, 'idle'), n('a:1', 'main', 'done'), n('c:1', 'a:1', 'working'), n('a:2', 'main', 'failed'), n('a:3', 'a:2', 'done'), n('c:2', 'main', 'stopped')]
+  const g: Graph = { nodes, codex: 'ready', seq: 0, approvals: [{ id: 'ap-1', nodeId: 'c:2' }] }
+  expect(shownGraph(g, nodes.map((x) => x.id)).nodes.map((x) => x.id)).toEqual(['main', 'a:1', 'c:1', 'c:2'])
+  expect(shownGraph(g, ['a:2']).nodes.length).toBe(6) // its child was not cleared, so it stays
+})
+
+test('cleared nodes stay hidden after a reload and after a restart of the session, though the restore puts them back in the graph', async ($, on) => {
+  const transcripts = { main: [said(agent('a1', { description: 'Plan' }, { status: 'completed' }), agent('a2', { description: 'Dates' }, { status: 'completed' }))] }
+  const { w, clock } = await boot($, on, { saved: true, transcripts, sessions: SAVED })
+  const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
+  const clear = async () => (await $.command.run({ command: COMMAND, args: 'clear', ...TYPED })).text
+  const shown = async () => {
+    const ui = await $.ui.mount({ plugin: 'trafficctl', surface: 'desktop', component: 'Pane', requestId: 'swarm', props: PANE })
+    const seen = [(await ui.findAll({ type: 'Box' })).map((b) => b.key).filter((key) => key?.startsWith('card:')), (await ui.find({ type: 'Text', text: /^Swarm/ }))?.text]
+    await ui.unmount()
+    return seen
+  }
+  const again = async () => {
+    await $.session.start({ cwd: '/home/u/repo', surface: 'desktop', isInteractive: true })
+    await clock.settle()
+    await clock.advance(1000)
+  }
+
+  expect(await clear()).toBe('Cleared 4 finished nodes from the pane. The history and the bridge keep them.')
+  expect(await shown()).toEqual([['card:main'], 'Swarm  0 working · 0 approvals · 0 done · 4 cleared'])
+  expect([JSON.parse(w.files[`${STATE}/cleared.json`] ?? '[]'), w.runs.at(-1)]).toEqual([['a:a1', 'c:thr-1', 'a:a2', 'c:thr-2'],
+    `mkdir -p -m 700 /home/u/.local/state/claude-trafficctl ${STATE}`])
+  await again() // a reload
+  expect([await shown(), await clear()]).toEqual([[['card:main'], 'Swarm  0 working · 0 approvals · 0 done · 4 cleared'], 'Nothing to clear: no finished node is shown.'])
+  // A restart or resume of the session: the graph starts from main, the history and the bridge's snapshot put the nodes back, and the file hides them.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: SESSION, resume: { id: SESSION } })
+  await again()
+  expect(w.writes.at(-1)?.nodes.map((x) => x.id)).toEqual(['main', 'a:a1', 'a:a2', 'c:thr-1', 'c:thr-2'])
+  expect(await shown()).toEqual([['card:main'], 'Swarm  0 working · 0 approvals · 0 done · 4 cleared'])
 })

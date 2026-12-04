@@ -159,7 +159,7 @@ test('with no Claude default saved, session start leaves the agent file as it is
 })
 
 test('/trafficctl is registered with /swarm as its alias', async ($, on) => {
-  const spec = { name: COMMAND, argumentHint: '[stop | default [codex|claude|reset] ...]', immediate: true }
+  const spec = { name: COMMAND, argumentHint: '[stop | doctor | clear | approvals | default [codex|claude|reset] ...]', immediate: true }
   expect((await boot($, on)).commands).toEqual([{ ...spec, aliases: [ALIAS], description: expect.stringContaining('Also /swarm') }])
 })
 

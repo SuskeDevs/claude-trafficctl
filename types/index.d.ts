@@ -88,6 +88,8 @@ declare module 'claude-code' {
       transcript: string
       /** Whether the Swarm pane has opened by itself this session, at the first subagent or Codex session. */
       paneAutoOpened: boolean
+      /** Node ids /trafficctl clear hid from the pane; also kept in cleared.json in the session's state folder. */
+      cleared: string[]
     }
   }
 }

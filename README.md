@@ -112,7 +112,7 @@ Then, in a new session:
 
 Give Claude work that uses subagents. The view needs no set-up:
 
-- **The pane** opens beside the chat when the first subagent or Codex session starts. In a terminal it opens by itself only in fullscreen mode at 144 columns or wider; otherwise type `/trafficctl`. It shows each Claude agent and Codex session, Codex's own subagents included, with status, model, effort and any approval waiting. Pick a node with Tab, the arrows or its hotkey for its details. Show transcript lists a Claude agent's last 40 messages in the pane; on the terminal, View transcript opens it in the main view. For a Codex session the pane shows what the bridge kept of it and `codex resume <thread id>`. The pane is read-only.
+- **The pane** opens beside the chat when the first subagent or Codex session starts. In a terminal it opens by itself only in fullscreen mode at 144 columns or wider; otherwise type `/trafficctl`. It shows each Claude agent and Codex session, Codex's own subagents included, with status, model, effort and any approval waiting. Pick a node with Tab, the arrows or its hotkey for its details. Show transcript lists a Claude agent's last 40 messages in the pane; on the terminal, View transcript opens it in the main view. For a Codex session the pane shows what the bridge kept of it and `codex resume <thread id>`. When an approval is open, an Approvals section at the top answers it as you; nothing else in the pane sends to an agent.
 - **The band** above the prompt: `swarm: 2 Claude, 3 Codex working, 1 approval waiting`.
 
 To use the Codex tunnel, save defaults first, so tasks need not name a model. Both are optional, kept across sessions and used in every project:
@@ -123,10 +123,6 @@ To use the Codex tunnel, save defaults first, so tasks need not name a model. Bo
 | `/trafficctl default claude <model> [effort]` | The model and effort of the workstream-manager subagents. Models `fable`, `opus`, `sonnet`, `haiku` or a full id; efforts `low` to `max` |
 | `/trafficctl default` | Shows both |
 | `/trafficctl default reset [codex\|claude]` | Clears one, or both |
-| `/trafficctl` | Opens the pane |
-| `/trafficctl stop` | Interrupts every running Codex session of this Claude session |
-
-`/swarm` is an alias: `/swarm default`, `/swarm stop` and the rest do exactly the same.
 
 With nothing saved, Codex uses its own config and Claude Code picks the subagents' model. Then give Claude a task. For example:
 
@@ -143,9 +139,22 @@ Do not commit.
 
 Esc stops the Claude turn but not Codex. `/trafficctl stop` interrupts every running Codex session. An interrupted session can be continued with `codex resume <thread id>`.
 
+## Commands
+
+| Typed | Does |
+|---|---|
+| `/trafficctl` | Opens the pane |
+| `/trafficctl stop` | Interrupts every running Codex session of this Claude session |
+| `/trafficctl doctor` | Checks the setup, one line per check with the fix when it fails: the Codex CLI and its sign-in, Node 22 or newer, git, the state and socket folders, free disk, the bridge's version and Codex usage left. It never starts the bridge |
+| `/trafficctl clear` | Hides finished nodes from the pane, and says how many. A finished node over live work stays. History and the bridge keep them, and they stay hidden after a reload, restart or resume of the session |
+| `/trafficctl approvals` | Lists open Codex approvals and opens the pane on them, where Approve, Approve for session (only when Codex offers it) and Deny answer as you |
+| `/trafficctl default ...` | Shows or sets the saved defaults, as under First run |
+
+`/swarm` is an alias: `/swarm doctor`, `/swarm stop` and the rest do exactly the same.
+
 ## How it works
 
-**The view.** The graph comes from Claude Code's own agent events and a poll of its agent list while an agent runs, so every Claude subagent and workflow agent shows whether or not Codex is used. Codex sessions and their subagents join it from the bridge's events. The terminal draws it with box-drawing characters (a text tree when narrow), the desktop app as cards, and VS Code and mobile as a picture. Finished nodes stay until the session ends.
+**The view.** The graph comes from Claude Code's own agent events and a poll of its agent list while an agent runs, so every Claude subagent and workflow agent shows whether or not Codex is used. Codex sessions and their subagents join it from the bridge's events. The terminal draws it with box-drawing characters (a text tree when narrow), the desktop app as cards, and VS Code and mobile as a picture. Finished nodes stay until the session ends, or until `/trafficctl clear` hides them.
 
 **Six Codex tools.** Every Claude agent gets these, named `mcp__trafficctl__<tool>`:
 
