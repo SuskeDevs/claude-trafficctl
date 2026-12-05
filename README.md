@@ -8,37 +8,10 @@ The plugin is called `trafficctl`, also known as swarm: say "use trafficctl" or 
 
 <p align="center">
   <img src="docs/pane-desktop.png" width="49%" alt="The Swarm pane in the desktop app's side panel: main, a workstream manager with its Codex session under it, and two more Codex sessions, all done; each card reads icon, status mark, label, then status and model">
-  <img src="docs/pane-terminal.png" width="49%" alt="The Swarm pane in a terminal: the same shape in box drawing, then the numbered list of nodes and the picked node's details">
+  <img src="docs/pane-terminal.png" width="49%" alt="The Swarm pane in a terminal: the same shape in box drawing, the numbered list of nodes, and the picked Codex session's details: model, owner, folder, tokens, elapsed time, activity and last message">
 </p>
 
-*Left, the desktop app's side panel; right, a pane in the terminal. Both are from short test runs on a small repo: two Codex sessions run by the main session, and a workstream manager running a third.*
-
-![The graph drawn as a picture: the main session, a planner, two managers, two Codex sessions and three Codex subagents, with one approval waiting](docs/pane-desktop-dark.png)
-
-*The picture drawing, which the pane uses on mobile. Captured at 0.1.0: labels now read "Opus 5.5 XHigh".*
-
-The pane docked in a terminal (a test run with a stand-in Codex):
-
-```
-Swarm  3 working · 1 approval · 1 done  Codex usage 2%
-
-                                 ╭──────────────────╮
-                                 │ ✻ ◦ main         │
-                                 │ Opus 5.5 Med     │
-                                 ╰─────────┬────────╯
-                                           │
-          ┌─────────────────────┬──────────┴──────────┬─────────────────────┐
-╭─────────┴────────╮  ╔═════════╧════════╗  ╭─────────┴────────╮  ╭─────────┴────────╮
-│ ✾ ● parser-review│  ║ ✾ ! fetch-check  ║  │ ✾ ✓ test-run     │  │ ✾ ● rate-limiter…│
-│ GPT 6.2 Sol Low  │  ║ GPT 6.2 Sol Low  ║  │ GPT 6.2 Sol Low  │  │ GPT Fake Med     │
-╰──────────────────╯  ╚══════════════════╝  ╰──────────────────╯  ╰──────────────────╯
-
-1: ✻ ◦ main idle · Opus 5.5 Med
-2:   ✾ ● parser-review working · GPT 6.2 Sol Low
-3:   ✾ ! fetch-check working · GPT 6.2 Sol Low
-4:   ✾ ✓ test-run done · GPT 6.2 Sol Low
-5:   ✾ ● rate-limiter-workstream-a working · GPT Fake Med
-```
+*Left, the desktop app's side panel; right, a pane in the terminal with a Codex session picked. Both are from short test runs on a small repo: two Codex sessions run by the main session, and a workstream manager running a third.*
 
 ## Set it up with your agent
 
@@ -51,7 +24,7 @@ Install the trafficctl Claude Code plugin from https://github.com/SuskeDevs/clau
 ## Requirements
 
 - Claude Code 2.1.332 or newer, the version it was built on.
-- Linux, macOS or WSL. Native Windows is not supported: the bridge uses a Unix socket and POSIX process groups.
+- Linux or WSL. macOS should work the same way but has not been tried. Native Windows is not supported: the bridge uses a Unix socket and POSIX process groups.
 - For the Codex tunnel only:
   - The Codex CLI, installed and signed in (`codex login`). `codex --version` must run in the shell Claude Code starts from.
   - Node 22 or newer, for the bridge. Its JavaScript is committed, so nothing is built at install.
@@ -238,11 +211,11 @@ Left unset, the defaults apply. Change them with `/plugin configure trafficctl@c
 ## Limits and known gaps
 
 - **Early-access plugin API.** The plugin uses Claude Code's plugin hooks API, which is early access. A Claude Code update can break it. `claude plugin validate` and `claude plugin test` in a clone show whether it still loads.
-- **Platforms.** Native Windows is not supported: use WSL. The plugin was built and run on Linux under WSL, in the terminal and the desktop app. macOS has not been tried.
+- **Platforms.** Native Windows is not supported: use WSL. The plugin was built and run on Linux under WSL, in the terminal and the desktop app. macOS and the mobile app have not been tried.
 - **Pane width.** The docked pane asks for 64 columns, or 96 on a terminal of 160 columns or more, at most 45% of the terminal. A width you dragged the dock to, this session or an earlier one, wins.
 - **Codex trust entries.** Codex itself adds a `trust_level = "trusted"` entry to `~/.codex/config.toml` for each new repo it starts in. Remove them there if you do not want them.
 - **Codex token cost.** Even a tiny Codex turn has used 50,000 to 100,000 tokens, mostly cached input. Codex subagents add more. Each Claude session that uses Codex runs one bridge and one `codex app-server`.
-- **Read-only pane.** It cannot answer approvals or message agents. The picture drawing takes no clicks: pick nodes in the list under it.
+- **The pane sends nothing to agents.** Its one action is your answer to an open approval, in its Approvals section. On mobile the picture takes no clicks: pick nodes in the list under it.
 - **Not built yet.** Removing worktrees, rebuilding sessions after a bridge crash (Codex threads stay resumable with `codex resume`), and answering MCP elicitation requests from Codex (they are declined).
 
 ## Extending: Claude skills and memories for Codex
