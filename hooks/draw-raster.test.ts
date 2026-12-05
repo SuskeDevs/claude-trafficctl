@@ -1,7 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import type { GraphNode } from '../types'
-import { COLOURS, DEFAULT, RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
+import { PASS_MS } from './dots-client'
+import { COLOURS, DEFAULT, RASTER_BOX, RASTER_WIDEST, rasterCells, rasterFrame } from './draw-raster'
 import { boxLabel, effortName, fitWords, modelName, runOf, textTree } from './draw-text'
+import { FLOW_MS } from './flows'
+import type { TimedFlow } from './flows'
 import { roomyLayout } from './layout'
 
 const node = (id: string, kind: GraphNode['kind'], status: GraphNode['status'], extra: Partial<GraphNode> = {}): GraphNode =>
@@ -141,4 +144,34 @@ test('a fold node is drawn as a group: its label alone and dim in a dim box, no 
   expect([row(b.y + 1, 1, 14), row(b.y + 2, 1, 14).trim()]).toEqual([' +12 finished ', ''])
   expect([fg(b.x + 2, b.y + 1), fg(b.x, b.y)]).toEqual([COLOURS.dim, COLOURS.dim])
   expect(textTree(nodes)).toEqual(['✻ ● main', '└─ +12 finished'])
+})
+
+test('what moves: working and asking glyphs dim every other 750 ms; a Codex hand-off runs its edge\'s line cells down or up, three passes, then is gone', () => {
+  const flows: TimedFlow[] = [{ from: 'main', to: 'c:t1', tone: 'codex', start: 0 }, { from: 'c:t2', to: 'c:t1', tone: 'ok', start: 0 }, { from: 'main', to: 'a:a1', tone: 'claude', start: 0 }]
+  const l = roomyLayout(NODES, 80, RASTER_BOX, RASTER_WIDEST)
+  const r = rasterCells(l, NODES, undefined, flows)
+  const still = decode(r.cells)
+  const glyph = (id: string) => { const b = l.boxes.find((x) => x.id === id)!; return (b.y + 1) * r.columns + b.x + 4 }
+  // The done subagent's glyph stays; a Claude agent's spawn draws no dot.
+  expect(r.pulses).toEqual([{ i: glyph('main'), fg: COLOURS.claude }, { i: glyph('a:a1'), fg: COLOURS.claude }, { i: glyph('c:t1'), fg: COLOURS.amber }])
+  expect(r.dots.map((d) => [d.up, d.fg, d.path.every((i) => '│─┌┐└┘├┤┬┴┼'.includes(String.fromCodePoint(still[i]![0])))])).toEqual([[false, COLOURS.codex, true], [true, COLOURS.green, true]])
+  const [down, up] = [r.dots[0]!.path, r.dots[1]!.path]
+  // The edge to the session leaves under main's box and ends over the session's; the subagent's is two cells.
+  const [main, t1] = [l.boxes.find((x) => x.id === 'main')!, l.boxes.find((x) => x.id === 'c:t1')!]
+  expect([Math.floor(down[0]! / r.columns), Math.floor(down[down.length - 1]! / r.columns), up.length]).toEqual([main.y + main.h, t1.y - 1, 2])
+  /** At `now`: the path index of each dot's ● with its colour, and each pulsing glyph's colour. */
+  const at = (now: number) => {
+    const cells = decode(rasterFrame(r, now).cells)
+    const dot = (path: number[]) => path.flatMap((i, k) => (cells[i]![0] === 0x25cf ? [[k, cells[i]![1]]] : []))
+    return [dot(down), dot(up), r.pulses.map((p) => cells[p.i]![1])]
+  }
+  const [bright, dim] = [[COLOURS.claude, COLOURS.claude, COLOURS.amber], [0xab7b6b, 0xab7b6b, 0xa58b49]]
+  const k = (t: number) => Math.floor((t / PASS_MS) * down.length)
+  // Down from the parent's end, up from the child's, a pass each 1.4 s; glyphs and, over the last 15%, dots dim halfway to grey.
+  expect(at(0)).toEqual([[[0, COLOURS.codex]], [[1, COLOURS.green]], bright])
+  expect(at(700)).toEqual([[[k(700), COLOURS.codex]], [[0, COLOURS.green]], bright])
+  expect(at(PASS_MS + 1000)).toEqual([[[k(1000), COLOURS.codex]], [[0, COLOURS.green]], dim])
+  expect(at(2 * PASS_MS + 1399)).toEqual([[[down.length - 1, 0x8288bc]], [[0, 0x5e8d67]], dim])
+  // After the hand-off, nothing; still glyphs give back the drawing's own cells, so nothing need be sent.
+  expect([at(FLOW_MS), rasterFrame(r, FLOW_MS + 750)]).toEqual([[[], [], dim], { cells: r.cells, moved: '' }])
 })

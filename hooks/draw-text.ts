@@ -30,6 +30,10 @@ export const KIND_LABEL: Record<NodeKind, string> = {
  */
 export const kindGlyph = (n: GraphNode): string => (n.kind === 'codex' || n.kind === 'codex-sub' ? '✾' : '✻')
 
+/** Whose status mark pulses on the desktop and the terminal, as the Svg's dot does: a node that works or waits on an approval or an answer, until it ends. */
+export const pulses = (n: GraphNode): boolean => !['done', 'failed', 'stopped'].includes(n.status) &&
+  (n.status === 'working' || n.status === 'needs-approval' || n.status === 'needs-answer' || n.approvals > 0)
+
 /** A node's glyph: its status's, or the approval mark while an approval waits on it. */
 export const glyphOf = (n: GraphNode): string =>
   n.approvals > 0 && n.status !== 'done' && n.status !== 'failed' && n.status !== 'stopped' ? GLYPH['needs-approval'] : GLYPH[n.status]
