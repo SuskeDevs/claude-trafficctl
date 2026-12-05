@@ -108,6 +108,11 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
         else if (side) put(x, y, s.v, fg)
       }
     }
+    if (n.kind === 'fold') {
+      // A group, not an agent: the label alone, dim, with no glyphs and no second line.
+      if (b.h >= 3) write(b.x + 2, b.y + 1, boxLabel(n, b.w - 3), b.w - 3, COLOURS.dim)
+      continue
+    }
     if (b.h >= 3) {
       put(b.x + 2, b.y + 1, kindGlyph(n), kindColour(n))
       put(b.x + 4, b.y + 1, glyphOf(n), glyphColour(n))

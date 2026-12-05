@@ -40,7 +40,9 @@ const FINISHED: ReadonlySet<NodeStatus> = new Set(['done', 'failed', 'stopped'])
 const MOVING: ReadonlySet<NodeStatus> = new Set(['working', 'needs-approval', 'needs-answer'])
 /** A status in words. */
 export const statusWord = (s: NodeStatus): string => (s === 'needs-approval' ? 'needs approval' : s === 'needs-answer' ? 'needs an answer' : s)
-const KIND: Record<NodeKind, string> = { main: 'main session', claude: 'Claude subagent', workflow: 'workflow agent', codex: 'Codex session', 'codex-sub': 'Codex subagent' }
+const KIND: Record<NodeKind, string> = {
+  main: 'main session', claude: 'Claude subagent', workflow: 'workflow agent', codex: 'Codex session', 'codex-sub': 'Codex subagent', fold: 'folded finished nodes',
+}
 
 // Claude Code's default claude, suggestion, warning and success, with the mockup's neutrals and soft fills.
 const LIGHT = '--fg:#141413;--muted:#6F6E69;--line:#DEDCD1;--surface:#FAF9F5;--claude:#D77757;--claude-soft:#F8E7DF;' +
@@ -63,6 +65,7 @@ const STYLE = `.swarm{${LIGHT};font-family:system-ui,-apple-system,'Segoe UI',sa
   '.flow{fill:var(--claude);animation:fade 4.2s linear forwards}.fl-codex{fill:var(--codex)}.fl-amber{fill:var(--amber)}.fl-ok{fill:var(--ok)}' +
   '@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(1.55)}}' +
   '@keyframes dash{to{stroke-dashoffset:-11}}@keyframes fade{0%,85%{opacity:1}100%{opacity:0}}' +
+  '.fold .box{fill:none;stroke:var(--line);stroke-dasharray:3 3}.fold .lbl{font-weight:400;fill:var(--muted)}' +
   '@media (prefers-reduced-motion: reduce){.dot,.edge{animation:none}.flow{display:none}}'
 
 /** Text safe inside an element: no control characters, and the five XML specials escaped. */
@@ -138,6 +141,12 @@ function pathOf(mode: Layout['mode'], e: Edge, p: Rect, c: Rect): string {
 }
 
 function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: Icons | undefined): string {
+  const ring = selected ? `<rect class="ring" x="-4" y="-4" width="${r.w + 8}" height="${r.h + 8}" rx="12"/>` : ''
+  if (n.kind === 'fold') {
+    // A group, not an agent: a dashed outline and the label alone, with no icon, status dot or second line.
+    return `<g class="node fold" transform="translate(${r.x} ${r.y})"><title>${escapeXml(`${n.label}, ${KIND.fold}`)}</title>${ring}` +
+      `<rect class="box" width="${r.w}" height="${r.h}" rx="10"/><text class="lbl" x="12" y="${r.h / 2 + 5}">${escapeXml(boxLabel(n))}</text></g>`
+  }
   const kind = kindClass(n.kind)
   const icon = icons?.[kind] ?? ''
   const at = icon === '' ? 12 : 34 // the label moves right of the icon
@@ -149,7 +158,7 @@ function nodeOf(n: GraphNode, r: Rect, selected: boolean, lean: boolean, icons: 
   const badge = n.approvals > 0
     ? `<g class="badge" transform="translate(${r.w - 2} 2)"><circle r="10"/><text y="4">${n.approvals > 9 ? '9+' : n.approvals}</text></g>` : ''
   return `<g class="${classes.filter((c) => c !== '').join(' ')}" transform="translate(${r.x} ${r.y})"><title>${escapeXml(titleOf(n, lean))}</title>` +
-    (selected ? `<rect class="ring" x="-4" y="-4" width="${r.w + 8}" height="${r.h + 8}" rx="12"/>` : '') +
+    ring +
     `<rect class="box" width="${r.w}" height="${r.h}" rx="10"/><circle class="dot" cx="${r.w - 16}" cy="19" r="5.5"/>` +
     (icon === '' ? '' : `<svg class="ic ic-${kind}" x="10" y="${y - 14}" width="17" height="17" viewBox="0 0 24 24">${icon}</svg>`) +
     `<text class="lbl" x="${at}" y="${y}">${escapeXml(label)}</text>${meta}${badge}</g>`

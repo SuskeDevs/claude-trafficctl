@@ -20,6 +20,7 @@ export const statusOf = (n: GraphNode): string => `${STATUS_LABEL[n.status]}${n.
 
 export const KIND_LABEL: Record<NodeKind, string> = {
   main: 'Main session', claude: 'Claude subagent', workflow: 'Workflow agent', codex: 'Codex session', 'codex-sub': 'Codex subagent',
+  fold: 'Folded finished nodes',
 }
 
 /**
@@ -128,9 +129,10 @@ export function treeRows(nodes: readonly GraphNode[]): { node: GraphNode; depth:
   return rows
 }
 
-/** One row per node: branch lines, the kind and status glyphs, the label, then model and effort. */
+/** One row per node: branch lines, the kind and status glyphs, the label, then model and effort; a fold node's label alone. */
 export function textTree(nodes: readonly GraphNode[]): string[] {
   return treeRows(nodes).map(({ node, prefix }) => {
+    if (node.kind === 'fold') return `${prefix}${node.label}`
     const meta = metaOf(node)
     return `${prefix}${kindGlyph(node)} ${glyphOf(node)} ${oneLine(node.label)}${meta === '' ? '' : `  ${meta}`}`
   })

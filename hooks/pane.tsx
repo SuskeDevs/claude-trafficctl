@@ -15,6 +15,8 @@
 // While a Codex approval is open, an Approvals section at the top lists each one
 // with buttons that answer it as the person. Nothing here sends text to an agent.
 // Nodes cleared by /trafficctl clear are left out while they stay finished (cleared.ts).
+// Past 60 nodes, finished branches fold into "+N finished" nodes (fold.ts), which
+// every drawing gets alike; Show all unfolds them until Fold is pressed.
 
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, ElementConstructor, EngineInterface, On, SvgProps } from 'claude-code'
@@ -25,6 +27,8 @@ import { callIfUp } from './bridge-client'
 import { statusKey, swarmCards } from './cards'
 import { clearedIds, shownGraph } from './cleared'
 import { getDefaults } from './defaults'
+import type { Folded } from './fold'
+import { FOLD_AT, foldGraph } from './fold'
 import { RASTER_BOX, RASTER_WIDEST, rasterCells } from './draw-raster'
 import { iconPaths, iconSvg, kindClass, svgAlt, svgLayout, svgSize, svgSource } from './draw-svg'
 import type { Icons } from './draw-svg'
@@ -48,6 +52,7 @@ const TREE_COLUMNS = 46
 const selected = atom({ plugin: 'trafficctl', key: 'selected' } as const, 'main')
 const autoOpened = atom({ plugin: 'trafficctl', key: 'paneAutoOpened' } as const, false)
 const transcriptOf = atom({ plugin: 'trafficctl', key: 'transcript' } as const, '')
+const unfolded = atom({ plugin: 'trafficctl', key: 'unfolded' } as const, false)
 /** Whether the terminal is fullscreen, as it says while drawing the band; fixed for the session. */
 let fullscreen: boolean | undefined
 /** The terminal's width, as it says while drawing the band. */
@@ -66,11 +71,12 @@ function markLine(n: GraphNode): string | undefined {
   return n.mark === 'unavailable' ? 'Codex unavailable; restored from the saved summary' : undefined
 }
 
-function counts(g: Graph, cleared: number): string {
+/** The counts of the real nodes shown, whether drawn or folded, then how many are cleared and folded. */
+function counts(g: Graph, cleared: number, folded: number): string {
   const of = (test: (n: GraphNode) => boolean): number => g.nodes.filter(test).length
   const [working, done, failed, approvals] = [of((n) => isLive(n.status)), of((n) => n.status === 'done'), of((n) => n.status === 'failed'), g.approvals.length]
   return [`${working} working`, `${approvals} approval${approvals === 1 ? '' : 's'}`, `${done} done`, ...(failed > 0 ? [`${failed} failed`] : []),
-    ...(cleared > 0 ? [`${cleared} cleared`] : [])].join(' · ')
+    ...(cleared > 0 ? [`${cleared} cleared`] : []), ...(folded > 0 ? [`${folded} folded`] : [])].join(' · ')
 }
 
 const usage = (g: Graph): string =>
@@ -186,6 +192,18 @@ export async function autoOpenPane($: EngineInterface): Promise<void> {
 /** At session.end: the next session's first agent opens the pane again. */
 export async function resetPane($: EngineInterface): Promise<void> {
   await update($, autoOpened, () => false)
+  await update($, unfolded, () => false)
+}
+
+/** A fold node's detail: each node folded into it, one line each, and Show all. */
+function foldDetail($: EngineInterface, n: GraphNode, folded: Folded, now: number, { Button, Text }: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Button' | 'Text'>) {
+  return [
+    <Text wrap="truncate-end"><Text bold>{n.label}</Text> · <Text dimColor>{KIND_LABEL.fold}</Text></Text>,
+    ...(folded.folds.get(n.id) ?? []).map((m) => (
+      <Text wrap="truncate-end">{[oneLine(m.label), statusOf(m), ...(m.startedAt > 0 ? [elapsed((m.endedAt ?? now) - m.startedAt)] : [])].join(' · ')}</Text>
+    )),
+    <Button key="show-all" onPress={() => update($, unfolded, () => true)}>Show all</Button>,
+  ]
 }
 
 export function addPaneHooks(on: On): void {
@@ -205,20 +223,27 @@ export function addPaneHooks(on: On): void {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const full = await readGraph($)
+    // g is what the counts and the widget read; view, folded past FOLD_AT nodes, is what every drawing and the list show.
     const g = shownGraph(full, await clearedIds($))
     const picked = await read($, selected)
-    const node = g.nodes.find((n) => n.id === picked) ?? g.nodes[0]
+    const isUnfolded = await read($, unfolded)
+    const folded: Folded = isUnfolded ? { graph: g, folds: new Map(), count: 0 } : foldGraph(g, picked)
+    const view = folded.graph
+    const node = view.nodes.find((n) => n.id === picked) ?? view.nodes[0]
     const [use, defaults] = [usage(g), await defaultsLine($)]
+    const foldButton = folded.count > 0 ? [<Button key="unfold" onPress={() => update($, unfolded, () => true)}>Show all</Button>]
+      : isUnfolded && g.nodes.length > FOLD_AT ? [<Button key="fold" onPress={() => update($, unfolded, () => false)}>Fold</Button>] : []
     const header = [
-      <Text wrap="wrap"><Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g, full.nodes.length - g.nodes.length)}</Text></Text>,
+      <Text wrap="wrap"><Text bold>Swarm</Text>{'  '}<Text dimColor>{counts(g, full.nodes.length - g.nodes.length, folded.count)}</Text></Text>,
+      ...foldButton,
       ...(use === '' && defaults === '' ? [] : [
         <Text wrap="wrap"><Text color="suggestion">{use}</Text>{use === '' || defaults === '' ? '' : '  '}<Text dimColor>{defaults}</Text></Text>,
       ]),
     ]
-    const tree = textTree(g.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
+    const tree = textTree(view.nodes).map((line) => <Text wrap="truncate-end">{line}</Text>)
     let drawing = tree
     let rowIcons: { Svg: ElementConstructor<SvgProps>; sources: Icons } | undefined
-    const rows = treeRows(g.nodes)
+    const rows = treeRows(view.nodes)
     const hotkeys = new Map(rows.slice(0, HOTKEYS.length).map(({ node: n }, i) => [n.id, HOTKEYS[i]!]))
     const isDesktop = e.surface === 'desktop' && e.props.placement !== 'widget'
     const beside = isDesktop && e.props.bodyColumns >= SIDE_BY_SIDE
@@ -226,7 +251,7 @@ export function addPaneHooks(on: On): void {
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
       if (e.props.bodyColumns >= RASTER_FROM) {
         const { Raster } = $.ui.resolve(e)
-        const r = rasterCells(roomyLayout(g.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), g.nodes, node?.id)
+        const r = rasterCells(roomyLayout(view.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), view.nodes, node?.id)
         drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
       }
     } else {
@@ -238,22 +263,26 @@ export function addPaneHooks(on: On): void {
       if (e.surface === 'desktop') {
         // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame. They are the picker here.
         const layout = { columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id) }
-        drawing = [swarmCards(g, node?.id, elements, layout, got?.rows)]
+        drawing = [swarmCards(view, node?.id, elements, layout, got?.rows)]
       } else {
         // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
         // tokens, activity or Elapsed hands the surface an Svg equal to the last (SvgProps takes no key).
-        const flows = recentFlows(g.nodes, await $.clock.now())
-        const source = svgSource(svgLayout(g.nodes, e.props.bodyColumns), g.nodes, node?.id, flows, got?.paths)
-        drawing = [<Svg source={source} alt={svgAlt(g.nodes)} {...svgSize(source, e.props.bodyColumns)} isInteractive />]
+        const flows = recentFlows(view.nodes, await $.clock.now())
+        const source = svgSource(svgLayout(view.nodes, e.props.bodyColumns), view.nodes, node?.id, flows, got?.paths)
+        drawing = [<Svg source={source} alt={svgAlt(view.nodes)} {...svgSize(source, e.props.bodyColumns)} isInteractive />]
       }
     }
 
     const list = isDesktop ? [] : rows.map(({ node: n, depth }, i) => {
+      const keyed = i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {}
+      if (n.kind === 'fold') {
+        return <Button key={n.id} plain {...keyed} onPress={() => update($, selected, () => n.id)}>{'  '.repeat(depth)}<Text dimColor bold={n.id === node?.id}>{n.label}</Text></Button>
+      }
       const run = runOf(n.model, n.effort)
       const icon = rowIcons?.sources[kindClass(n.kind)] ?? ''
       const mark = icon === '' ? ['  '.repeat(depth), <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text>, ' '] : []
       const button = (
-        <Button key={n.id} plain {...(i < HOTKEYS.length ? { hotkey: HOTKEYS[i] } : {})} onPress={() => update($, selected, () => n.id)}>
+        <Button key={n.id} plain {...keyed} onPress={() => update($, selected, () => n.id)}>
           {mark}<Text color={statusKey(n)}>{glyphOf(n)}</Text> <Text bold={n.id === node?.id}>{oneLine(n.label)}</Text>
           {' '}<Text dimColor>{statusOf(n)}</Text>{run === '' ? '' : <Text dimColor>{` · ${run}`}</Text>}
         </Button>
@@ -300,7 +329,7 @@ export function addPaneHooks(on: On): void {
         : node.mark === 'deleted' ? transcriptView('Transcript', [{ kind: 'note', text: 'Session deleted' }], { Box, Text, Markdown })
         : transcriptView('What the bridge kept', await codexTranscript($, report, status !== undefined, node.sessionId, isLive(node.status)), { Box, Text, Markdown }),
     ]
-    const detail = node === undefined ? [] : [
+    const detail = node === undefined ? [] : node.kind === 'fold' ? foldDetail($, node, folded, await $.clock.now(), { Button, Text }) : [
       <Text wrap="truncate-end">
         <Text bold>{oneLine(node.label)}</Text> · <Text color={isCodex(node) ? 'suggestion' : 'claude'}>{KIND_LABEL[node.kind]}</Text>
         {' · '}<Text color={statusKey(node)}>{statusOf(node)}</Text>

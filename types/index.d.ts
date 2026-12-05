@@ -16,7 +16,8 @@ export type BridgeRecord = { sessionId: string; socketPath: string; pid: number;
 /** How far the /events loop has read: which bridge, by pid, and its last sequence number. */
 export type EventCursor = { pid: number; seq: number }
 
-export type NodeKind = 'main' | 'claude' | 'workflow' | 'codex' | 'codex-sub'
+/** 'fold' is drawn only: the pane's stand-in for finished branches it folded (hooks/fold.ts), never kept in the graph. */
+export type NodeKind = 'main' | 'claude' | 'workflow' | 'codex' | 'codex-sub' | 'fold'
 export type NodeStatus = 'queued' | 'working' | 'waiting' | 'needs-approval' | 'needs-answer' | 'idle' | 'done' | 'failed' | 'stopped'
 
 /** One node of the swarm graph (plan 10): 'main', a Claude agent 'a:<agentId>', or a Codex thread 'c:<threadId>'. */
@@ -90,6 +91,8 @@ declare module 'claude-code' {
       paneAutoOpened: boolean
       /** Node ids /trafficctl clear hid from the pane; also kept in cleared.json in the session's state folder. */
       cleared: string[]
+      /** Whether the person pressed Show all, so a graph past 60 nodes is drawn unfolded; false at each session's start. */
+      unfolded: boolean
     }
   }
 }

@@ -191,3 +191,16 @@ test('with icons as long as the shipped ones, 60 nodes are all drawn under the c
     expect([src.length <= SVG_MAX, groups(src).length, count(src, '<svg class="ic '), src.includes('class="meta"'), xmlProblem(src)]).toEqual([true, 60, 60, full, undefined])
   }
 })
+
+test('a fold node is drawn as a group: a dashed dim outline and its label, with no icon, status dot or second line', () => {
+  const icons: Icons = { main: '<path d="M0 0h24v24z"/>', claude: '<path d="M1 1h22v22z"/>', codex: '<path d="M2 2h20v20z"/>' }
+  const nodes = [node('main', undefined, 'main', 'working'), node('fold:main', 'main', 'fold', 'done', { label: '+12 finished', model: undefined, effort: undefined })]
+  const src = draw(nodes, 200, 'fold:main', [], icons)
+  expect(xmlProblem(src)).toBeUndefined()
+  expect(groups(src)).toEqual(['node k-main s-working', 'node fold'])
+  const fold = src.slice(src.indexOf('<g class="node fold"'))
+  expect([count(fold, 'class="dot"'), count(fold, 'class="ic'), count(fold, 'class="meta"'), count(fold, 'class="ring"')]).toEqual([0, 0, 0, 1])
+  expect(fold).toContain('<title>+12 finished, folded finished nodes</title>')
+  expect(fold).toMatch(/<text class="lbl" x="12" y="[\d.]+">\+12 finished<\/text><\/g>/)
+  expect(src).toContain('.fold .box{fill:none;stroke:var(--line);stroke-dasharray:3 3}')
+})

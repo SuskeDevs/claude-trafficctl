@@ -94,6 +94,17 @@ function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, 
   const meta = left < 6 || status !== STATUS_LABEL[n.status] || secondLine(n) === '' ? '' : ` · ${fitWords(secondLine(n), left)}`
   const open = n.approvals > 0 ? fitWords(`${n.approvals} approval${n.approvals === 1 ? '' : 's'} waiting`, room) : ''
   const pick = () => layout.pick(n.id)
+  if (n.kind === 'fold') {
+    // A group, not an agent: a dim card of one line, the label alone, with no icon, status or model.
+    return (
+      <Box key={`card:${n.id}`} width={width} paddingX={1} borderColor={selected ? SELECTED : LINE} borderDimColor={!selected} borderStyle="round"
+        hover={{ borderColor: 'text', borderDimColor: false }} overflow="hidden">
+        <Button key={n.id} plain {...(hotkey === undefined ? {} : { hotkey })} onPress={pick}>
+          <Text dimColor wrap="truncate-end">{boxLabel(n, room - (hotkey === undefined ? 0 : HOTKEY_BADGE))}</Text>
+        </Button>
+      </Box>
+    )
+  }
   return (
     <Box
       key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={selected ? SELECTED : outline(n)} borderDimColor={ended && !selected}

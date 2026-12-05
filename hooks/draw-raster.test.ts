@@ -132,3 +132,13 @@ test('boxes widen with the pane from 20 to 30 columns while the tree fits, and t
   const described = [...NODES, node('a:a3', 'claude', 'working', { parentId: 'main', label: 'Workstream C: roman numerals', task: 'Workstream C: roman numerals' })]
   expect(row(grid(described, 96, undefined, RASTER_WIDEST), 'a:a3', 1)).toBe('✻ ● roman numerals')
 })
+
+test('a fold node is drawn as a group: its label alone and dim in a dim box, no glyphs and no second line; the text tree likewise', () => {
+  const nodes = [node('main', 'main', 'working'), node('fold:main', 'fold', 'done', { parentId: 'main', label: '+12 finished' })]
+  const { l, ch, fg } = grid(nodes, 80)
+  const b = l.boxes.find((box) => box.id === 'fold:main')!
+  const row = (y: number, from: number, n: number) => [...Array(n)].map((_, i) => ch(b.x + from + i, y)).join('')
+  expect([row(b.y + 1, 1, 14), row(b.y + 2, 1, 14).trim()]).toEqual([' +12 finished ', ''])
+  expect([fg(b.x + 2, b.y + 1), fg(b.x, b.y)]).toEqual([COLOURS.dim, COLOURS.dim])
+  expect(textTree(nodes)).toEqual(['✻ ● main', '└─ +12 finished'])
+})
