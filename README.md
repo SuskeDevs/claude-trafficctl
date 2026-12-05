@@ -6,6 +6,13 @@ It also has a Codex tunnel. Any Claude agent can hand coding work to Codex sessi
 
 The plugin is called `trafficctl`, also known as swarm: say "use trafficctl" or "use swarm" in a prompt and Claude runs the work through it. The view works without Codex installed.
 
+<p align="center">
+  <img src="docs/pane-desktop.png" width="49%" alt="The Swarm pane in the desktop app's side panel: main, a workstream manager with its Codex session under it, and two more Codex sessions, all done; each card reads icon, status mark, label, then status and model">
+  <img src="docs/pane-terminal.png" width="49%" alt="The Swarm pane in a terminal: the same shape in box drawing, then the numbered list of nodes and the picked node's details">
+</p>
+
+*Left, the desktop app's side panel; right, a pane in the terminal. Both are from short test runs on a small repo: two Codex sessions run by the main session, and a workstream manager running a third.*
+
 ![The graph drawn as a picture: the main session, a planner, two managers, two Codex sessions and three Codex subagents, with one approval waiting](docs/pane-desktop-dark.png)
 
 *The picture drawing, which VS Code and mobile use. Captured at 0.1.0: labels now read "Opus 5.5 XHigh", and the desktop app draws the same graph as cards.*
