@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+
+- Desktop: the hand-off dots from 0.3.1 are gone, since the app did not draw them. The pulsing status mark stays.
+- Desktop: a card is picked by a click on its text lines, as before 0.3.1. The lines keep their full-width fill, but the app still takes a click on the text alone.
+- Terminal: the box drawing no longer pulses its marks or moves dots. It is drawn still again, as in 0.3.0.
+- A subagent or teammate no longer gets a "finished its turn" message, or an approval message, for something its own `wait` or `status` already returned to it. Before, the message could still arrive just after the wait returned, sometimes after the session was closed.
+
 ## 0.3.1
 
 - Desktop: the moving and pulsing dots are back on the cards. Each Codex hand-off sends a dot along the tree line between its two cards (a start going down, an approval going up in amber and its answer coming back, a finished turn going up in green), and the status mark of a node that works or waits on an approval or an answer pulses. Both run on the app's own clock, so the pane still redraws only when a hand-off starts and ends; under reduced motion the mark stays still and no dot is drawn.

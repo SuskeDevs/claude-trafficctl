@@ -1,6 +1,6 @@
 {
   "name": "trafficctl",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A live view of your Claude Code swarm: every agent and what it is doing, as one graph beside the chat. Includes a Codex tunnel, so any Claude agent can hand coding to Codex sessions that show up in the same view.",
   "author": {
     "name": "claude-trafficctl contributors"
