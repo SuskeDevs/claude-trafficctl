@@ -7,12 +7,11 @@
 // on the other surfaces, and the card lights its outline under the pointer. A
 // desktop draws a native button on one line, so each line is cut after a word to
 // the card's width, and the card hides anything that still runs past its edge.
-// Each line's Button is filled out to the card's inner width, so the whole card
-// picks the node but its border, padding and icon; the label's Button ends in the
+// Each line's Button is filled out to the card's inner width, though the desktop
+// app still takes a click on its text alone; the label's Button ends in the
 // status mark. A node that works or waits on an approval or an answer has a
 // pulsing mark instead (pulse-client.tsx), which a Button cannot hold, so it sits
-// just after the label's Button. A Codex hand-off draws a dot travelling its
-// line (dots-client.tsx), from the pane's recent flows (flows.ts).
+// just after the label's Button.
 // Children hang under their parent from thin lines, as in a file tree: a rail
 // down the children and a branch to each card's title line, the last child's
 // rail ending at its branch. Box has no border on one side alone, so each line is
@@ -21,28 +20,25 @@
 // icons are 16 pixel Svg images whose sources are built once per kind, and the
 // cards carry no tokens, activity or clock, so a redraw for those hands the
 // surface the same tree. A surface module (Client) cannot draw an Svg, so the
-// pane's hook draws these cards itself; only the moving marks are surface
-// modules. No `$` here: the hook hands in the graph, its elements and what a
+// pane's hook draws these cards itself; only the pulsing mark is a surface
+// module. No `$` here: the hook hands in the graph, its elements and what a
 // press does.
 
 import type { BoxProps, ButtonProps, ClientProps, ElementConstructor, RenderElement, SvgProps, TextProps, ThemeKey } from 'claude-code'
 import type { Graph, GraphNode } from '../types'
-import type { DotPoint, DotProps } from './dots-client'
 import { kindClass } from './draw-svg'
-import type { Flow, Icons } from './draw-svg'
+import type { Icons } from './draw-svg'
 import { KIND_LABEL, STATUS_LABEL, boxLabel, fitWords, glyphOf, kindGlyph, secondLine, treeRows } from './draw-text'
-import { FLOW_MS } from './flows'
-import type { TimedFlow } from './flows'
 import { isFinished } from './graph'
 import type { PulseProps } from './pulse-client'
 
 export type CardElements = {
   Box: ElementConstructor<BoxProps>; Text: ElementConstructor<TextProps>; Svg: ElementConstructor<SvgProps>; Button: ElementConstructor<ButtonProps>
-  /** The desktop's; without it marks stay still and no dot travels. */
+  /** The desktop's; without it marks stay still. */
   Client?: ElementConstructor<ClientProps>
 }
-/** What the cards need of the pane: its width in cells, what picking a node does, each node's hotkey, and the hand-offs to show. */
-export type CardLayout = { columns: number; pick: (id: string) => unknown; hotkey?: (id: string) => string | undefined; flows?: readonly TimedFlow[] }
+/** What the cards need of the pane: its width in cells, what picking a node does, and each node's hotkey. */
+export type CardLayout = { columns: number; pick: (id: string) => unknown; hotkey?: (id: string) => string | undefined }
 
 /** A card's border and side padding, in cells, and what its label row holds beside the label: the icon, two gaps, the status glyph and a hotkey's badge. */
 const FRAME = 4
@@ -64,10 +60,6 @@ const LINE: ThemeKey = 'inactive'
  * cells it stands for in the app's own font, and no trailing space is collapsed.
  */
 export const FILL = '\u2007'
-/** How far a dot's region reaches left of the rail, under the parent's card, so a dot on the rail is drawn whole. */
-const DOT_ROOM = 0.5
-/** A dot's colour by its hand-off's tone; a Claude agent's hand-offs draw none. */
-const DOT_TONE: Partial<Record<Flow['tone'], ThemeKey>> = { codex: 'suggestion', amber: 'warning', ok: 'success' }
 /** The selected card's outline. Only its colour changes: a thicker outline would change the card's size and pull the tree lines out of place. */
 const SELECTED: ThemeKey = 'text'
 
@@ -190,47 +182,9 @@ function tree(b: Branch, depth: number, d: Drawn): RenderElement {
   return (
     <Box flexDirection="column">
       {top}
-      <Box flexDirection="column" marginLeft={1}>{b.kids.map((kid, i) => child(kid, i === b.kids.length - 1, depth + 1, d))}{dots(b, d)}</Box>
+      <Box flexDirection="column" marginLeft={1}>{b.kids.map((kid, i) => child(kid, i === b.kids.length - 1, depth + 1, d))}</Box>
     </Box>
   )
-}
-
-/** A child's block below its parent, as [cells, card lines]: half a row above each card, and each card's lines. */
-const extent = (b: Branch): [number, number] => b.kids.map(extent)
-  .reduce(([c, l], [kc, kl]) => [c + kc, l + kl], [CHILD_GAP, b.node.kind === 'fold' ? 1 : b.node.approvals > 0 ? 3 : 2])
-
-/**
- * A dot for each Codex hand-off between `b` and a child, travelling the child's line (dots-client.tsx).
- * Its region is the gutter beside the children, which holds the lines and no card: from under `b`'s
- * card to the children's bottom, from the rail to where the cards begin. The path runs down the rail
- * past the earlier children's blocks to this child's branch and across it. Those blocks' height in
- * rows is the app's to lay out, so the path counts their card lines, which the module measures.
- */
-function dots(b: Branch, d: Drawn): RenderElement[] {
-  const { Box, Client } = d.elements
-  if (Client === undefined) return []
-  const blocks = b.kids.map(extent)
-  const sum = (some: [number, number][]): [number, number] => some.reduce(([c, l], [bc, bl]) => [c + bc, l + bl], [0, 0])
-  const shown = new Set<string>()
-  return (d.layout.flows ?? []).flatMap((f) => {
-    const i = b.kids.findIndex((kid) => (f.from === b.node.id && f.to === kid.node.id) || (f.to === b.node.id && f.from === kid.node.id))
-    const kid = b.kids[i]
-    const color = DOT_TONE[f.tone]
-    const key = `dot:${f.from}>${f.to}:${f.tone}:${f.start}`
-    if (kid === undefined || color === undefined || !isCodex(kid.node) || shown.has(key)) return []
-    shown.add(key)
-    // Across from the rail to the card's edge, a dot's half short; down from half a row under the parent to the branch.
-    const [rail, end] = [DOT_ROOM + RAIL_WIDTH / 2, DOT_ROOM + d.step - 0.5]
-    const [cells, lines] = sum(blocks.slice(0, i))
-    const branch = cells + CHILD_GAP + BRANCH_AT + BRANCH_HEIGHT / 2
-    const points: DotPoint[] = [[rail, 0.5, 0], [rail, branch, lines], [end, branch, lines]]
-    const props: DotProps = { points, rows: sum(blocks), up: f.from === kid.node.id, color, ms: FLOW_MS }
-    return [
-      <Box key={`at:${key}`} position="absolute" top={0} bottom={0} left={-DOT_ROOM} width={DOT_ROOM + d.step}>
-        <Client key={key} module="./dots-client.tsx" props={props} width="100%" height="100%" />
-      </Box>,
-    ]
-  })
 }
 
 /**

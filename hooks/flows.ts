@@ -1,4 +1,4 @@
-// The hand-offs the drawings show as a dot along an edge (plan 11.3),
+// The hand-offs the Svg drawing (VS Code and mobile) shows as a dot along an edge (plan 11.3),
 // each for FLOW_MS: a start or spawn goes down, an approval goes up and its
 // answer comes back down, a finished turn or an agent's report goes up. Held
 // here in module state by node, and drawn against the parent the graph shows
@@ -55,15 +55,11 @@ export async function addHandoffs($: EngineInterface, handoffs: readonly Handoff
   $.clock.after(FLOW_MS, redraw)
 }
 
-/** A Flow and when its hand-off began, which names its dot on the desktop cards. */
-export type TimedFlow = Flow & { start: number }
-
 /** The hand-offs still showing at `now`, each as a Flow between a node in `nodes` and its parent. */
-export function recentFlows(nodes: readonly GraphNode[], now: number): TimedFlow[] {
+export function recentFlows(nodes: readonly GraphNode[], now: number): Flow[] {
   return held.filter((h) => h.until > now).flatMap((h) => {
     const n = nodes.find((m) => m.id === h.id) ?? nodes.find((m) => h.session !== undefined && m.sessionId === h.session)
     if (n?.parentId === undefined) return []
-    const start = h.until - FLOW_MS
-    return [h.up ? { from: n.id, to: n.parentId, tone: h.tone, start } : { from: n.parentId, to: n.id, tone: h.tone, start }]
+    return [h.up ? { from: n.id, to: n.parentId, tone: h.tone } : { from: n.parentId, to: n.id, tone: h.tone }]
   })
 }

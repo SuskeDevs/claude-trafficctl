@@ -273,10 +273,7 @@ export function addPaneHooks(on: On): void {
       if (e.props.placement === 'widget') return widgetGlance(g, elements, got?.rows)
       if (e.surface === 'desktop') {
         // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame. They are the picker here.
-        const layout = {
-          columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id),
-          flows: recentFlows(view.nodes, await $.clock.now()),
-        }
+        const layout = { columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id) }
         drawing = [swarmCards(view, node?.id, elements, layout, got?.rows)]
       } else {
         // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for
