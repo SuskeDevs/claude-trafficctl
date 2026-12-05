@@ -99,6 +99,14 @@ const elapsed = (ms: number): string => {
   return m === 0 ? 'under 1m' : m >= 60 ? `${Math.floor(m / 60)}h ${two(m % 60)}m` : `${m}m`
 }
 const tokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+const GOAL_STATUS: Record<string, string> = { usageLimited: 'usage limit reached', budgetLimited: 'token budget used up' }
+/** A Codex goal in one line: its objective, its status, and the tokens used of its budget when it has one. */
+function goalLine(goal: CodexReport['goal']): string | undefined {
+  if (goal === undefined || goal === null) return undefined
+  const text = oneLine(goal.objective)
+  const budget = goal.token_budget === null ? '' : ` · ${tokens(goal.tokens_used)} of ${tokens(goal.token_budget)} tokens`
+  return `${text.length > 120 ? `${text.slice(0, 119)}…` : text} · ${GOAL_STATUS[goal.status] ?? goal.status}${budget}`
+}
 
 /** The columns the dock asks for: 64, or 96 on a terminal of 160 columns or more. */
 export const dockColumns = (terminal: number | undefined): number => (terminal !== undefined && terminal >= WIDE_TERMINAL ? 96 : 64)
@@ -123,6 +131,7 @@ async function details($: EngineInterface, g: Graph, n: GraphNode, status: Statu
   ]
   const open = g.approvals.filter((a) => a.nodeId === n.id).map((a) => a.id)
   if (isCodex(n)) {
+    rows.push(['Goal', goalLine(report?.goal)])
     const lines = (report?.final_message ?? '').split('\n').filter((line) => line.trim() !== '').slice(0, 3)
     lines.forEach((line, i) => rows.push([i === 0 ? 'Last message' : '', line]))
     const asked = (status?.approvals ?? []).filter((a) => open.includes(a.approval_id))

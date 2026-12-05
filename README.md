@@ -167,6 +167,8 @@ Esc stops the Claude turn but not Codex. `/trafficctl stop` interrupts every run
 | `status` | Sessions, final messages, files changed, commands, tokens, open approvals and saved defaults. Never waits |
 | `stop` | Interrupts a turn and keeps the session, or closes it |
 
+`start` and `send` also take an optional `goal`, Codex's goals feature, under which Codex keeps starting turns by itself until the objective is met, it is blocked or its token budget runs out; the plugin never sets one, the owning agent chooses.
+
 The agent whose call started a session owns it. The owner and the agents above it can send to it, answer for it and stop it. When an owner ends with sessions still running, they pass to its parent.
 
 Two skills teach the agents: `trafficctl:codex` (when Codex is worth it, the review and fix loop, approvals, worktrees) and `trafficctl:codex-brief` (how to write a brief Codex can act on). The `trafficctl:workstream-manager` agent type runs one workstream: it briefs Codex, reviews each result, sends at most three rounds of fixes, answers approvals from its plan and reports back.

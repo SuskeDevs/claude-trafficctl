@@ -21,9 +21,9 @@ type Result = { ok: true; [field: string]: unknown } | Failure
 type Input = Record<string, unknown>
 type Strings = { type: 'array'; items: { type: 'string' } }
 type Prop = {
-  type: 'string' | 'boolean' | 'integer' | 'array' | 'object'; minLength?: number; pattern?: string; enum?: string[]; default?: unknown; description?: string
-  minimum?: number; maximum?: number; items?: { type: 'string' }; additionalProperties?: Strings
-}
+  type: 'string' | 'boolean' | 'integer' | 'array' | 'object'; minLength?: number; maxLength?: number; pattern?: string; enum?: string[]; default?: unknown; description?: string
+  minimum?: number; maximum?: number; items?: { type: 'string' }; additionalProperties?: Strings | false
+} | { type: 'object' | ['object', 'null']; required: string[]; additionalProperties: false; properties: Record<string, Prop>; description: string }
 type Schema = { type: 'object'; required?: string[]; additionalProperties: false; properties: Record<string, Prop> }
 type Report = { session_id: string; owner?: string; state: string; cwd: string; sandbox: string }
 /** The settings start reads, from userConfig. */
@@ -36,6 +36,18 @@ const EFFORT: Prop = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 
 const TEXT: Prop = { type: 'string', minLength: 1 }
 const NAME = '^[a-z0-9][a-z0-9-]{0,31}$'
 const STRINGS: Strings = { type: 'array', items: { type: 'string' } }
+// A Codex goal, as the bridge and Codex take it: an objective of 1 to 4,000 characters and an optional token budget.
+const goal = (nullable: boolean, also: string): Prop => ({
+  type: nullable ? ['object', 'null'] : 'object', required: ['objective'], additionalProperties: false,
+  properties: { objective: { type: 'string', minLength: 1, maxLength: 4000 }, token_budget: { type: 'integer', minimum: 1 } },
+  description: `Optional, the owner's choice: a Codex goal. While it is active Codex starts turn after turn by itself until the objective is met, ` +
+    `it is blocked or the token budget runs out; stop pauses it.${also}`,
+})
+const isGoal = (value: unknown): boolean => {
+  const { objective, token_budget: budget, ...rest } = (typeof value === 'object' && value !== null ? value : { rest: 1 }) as Input
+  return Object.keys(rest).length === 0 && typeof objective === 'string' && objective.length >= 1 && objective.length <= 4000 &&
+    (budget === undefined || (Number.isInteger(budget) && (budget as number) >= 1))
+}
 const object = (properties: Record<string, Prop>, required?: string[]): Schema =>
   ({ type: 'object', ...(required ? { required } : {}), additionalProperties: false, properties })
 
@@ -50,9 +62,11 @@ const SCHEMAS: Record<ToolName, Schema> = {
     worktree: { type: 'string', pattern: NAME, description: 'Create or reuse a git worktree of this name and run there. Do not pass cwd with it.' },
     sandbox: { type: 'string', enum: ['workspace-write', 'read-only'], default: 'workspace-write' },
     network: { type: 'boolean', default: false },
+    goal: goal(false, ' See the trafficctl:codex skill for when one helps.'),
   }, ['task']),
   send: object({
     session_id: TEXT, message: TEXT, mode: { type: 'string', enum: ['auto', 'steer', 'new_turn'], default: 'auto' }, model: { type: 'string' }, effort: EFFORT,
+    goal: goal(true, ' null clears it.'),
   }, ['session_id', 'message']),
   wait: object({
     session_ids: { ...STRINGS, description: 'Omit for all sessions you own.' },
@@ -73,9 +87,11 @@ const SCHEMAS: Record<ToolName, Schema> = {
 
 const DESCRIPTIONS: Record<ToolName, string> = {
   start: 'trafficctl (swarm): start a Codex session on a task; returns once its first turn runs. Write the task with the trafficctl:codex-brief skill. ' +
-    'Codex works in your own folder unless you give cwd, or worktree for a git worktree of that name. You own the session: check it with status, message it with send, end it with stop.',
+    'Codex works in your own folder, or cwd, or a git worktree named by worktree. You own the session: check it with status, message it with send, end it with stop. ' +
+    'goal is optional, your choice.',
   send: 'Send a message to a Codex session you own. It steers the running turn, or starts a new turn when none runs. ' +
-    'Write follow-ups as the trafficctl:codex-brief skill says. model and effort apply only to a new turn.',
+    'Write follow-ups as the trafficctl:codex-brief skill says. model and effort apply only to a new turn. ' +
+    'goal is optional and your choice: an object sets or replaces the session\'s goal, null clears it.',
   wait: 'Wait for your Codex sessions. Returns when one finishes (or all, with until all), at once when one needs your approval or answer, ' +
     'or after timeout_s (default 270): then call it again. The result holds every watched session and your open approvals.',
   answer: 'Answer a Codex approval or question. approve what your plan covers, naming that part in reason; ' +
@@ -108,14 +124,16 @@ function checked(schema: Schema, e: Input): Input | Failure {
     if (RESERVED.has(key) || value === undefined) continue
     const prop = schema.properties[key]
     if (prop === undefined) return failure('bad_input', `${key} is not a field of this tool`)
-    const fits = prop.type === 'boolean' ? typeof value === 'boolean'
+    const fits = 'required' in prop ? (value === null && Array.isArray(prop.type)) || isGoal(value)
+      : prop.type === 'boolean' ? typeof value === 'boolean'
       : prop.type === 'integer' ? Number.isInteger(value) && (value as number) >= (prop.minimum ?? 0) && (value as number) <= (prop.maximum ?? Infinity)
       : prop.type === 'array' ? strings(value)
       : prop.type === 'object' ? typeof value === 'object' && value !== null && Object.values(value).every(strings)
       : typeof value === 'string' && value.length >= (prop.minLength ?? 0) &&
         (prop.pattern === undefined || new RegExp(prop.pattern).test(value)) && (prop.enum === undefined || prop.enum.includes(value))
     if (!fits) {
-      const want = prop.type === 'boolean' ? 'true or false' : prop.type === 'integer' ? `a whole number from ${prop.minimum} to ${prop.maximum}`
+      const want = 'required' in prop ? `{ objective: 1 to 4000 characters, token_budget?: a whole number above 0 }${Array.isArray(prop.type) ? ', or null to clear it' : ''}`
+        : prop.type === 'boolean' ? 'true or false' : prop.type === 'integer' ? `a whole number from ${prop.minimum} to ${prop.maximum}`
         : prop.type === 'array' ? 'a list of strings' : prop.type === 'object' ? 'an object of question id to a list of answers'
         : prop.enum ? `one of ${prop.enum.join(', ')}`
         : prop.pattern ? '1 to 32 lowercase letters, digits or hyphens, not starting with a hyphen' : 'a non-empty string'
@@ -214,7 +232,7 @@ async function start($: EngineInterface, ctx: Ctx, e: Input): Promise<Result> {
   if (settings.warning !== undefined) warnings.push(settings.warning)
   const { task, name = input.worktree, network } = input
   const { model, effort, serviceTier } = settings
-  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, serviceTier, cwd, sandbox, network, worktree: input.worktree })
+  const reply = await ask($, 'POST', '/sessions', { owner: caller(e), task, name, model, effort, serviceTier, cwd, sandbox, network, worktree: input.worktree, goal: input.goal })
   if (!reply.ok) return fromReply(reply)
   const started = (reply.session as Report | undefined)?.session_id
   if (typeof started === 'string') fromDefault.set(started, settings.filled)
@@ -227,7 +245,7 @@ async function send($: EngineInterface, e: Input): Promise<Result> {
   const { session_id, message, mode } = input
   const fill = await newTurnDefaults($, String(session_id), mode, input)
   const [model, effort] = [input.model ?? fill.model, input.effort ?? fill.effort]
-  const reply = await ask($, 'POST', `/sessions/${id(session_id)}/send`, { caller: caller(e), message, mode, model, effort })
+  const reply = await ask($, 'POST', `/sessions/${id(session_id)}/send`, { caller: caller(e), message, mode, model, effort, goal: input.goal })
   if (!reply.ok) return fromReply(reply)
   return { ok: true, session_id, delivered: reply.delivered, turn_id: reply.turnId }
 }

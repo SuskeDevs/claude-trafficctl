@@ -7,7 +7,7 @@ import type { Approvals, Decision } from './approvals.ts'
 import { line } from './log.ts'
 import type { Log } from './log.ts'
 import { RpcError } from './rpc.ts'
-import type { Sandbox, SendInput, SessionReport, Sessions, SessionSummary } from './sessions.ts'
+import type { GoalInput, Sandbox, SendInput, SessionReport, Sessions, SessionSummary } from './sessions.ts'
 
 export type Codex = {
   state: 'ready' | 'starting' | 'unavailable'; reason: string | null; resetsAt: string | null
@@ -40,6 +40,17 @@ function field(input: Input, key: string, required = false, allowed?: string[]):
     throw fail('bad_input', `${key} must be ${allowed ? `one of ${allowed.join(', ')}` : 'a non-empty string'}`)
   }
   return value
+}
+
+// An optional goal: an objective of 1 to 4,000 characters (Codex's limit) and a token budget above 0; null too when it may be cleared.
+function goalField(input: Input, nullable: boolean): GoalInput | null | undefined {
+  const goal = input.goal
+  if (goal === undefined || (goal === null && nullable)) return goal as null | undefined
+  const { objective, token_budget: budget, ...rest } = (typeof goal === 'object' && goal !== null ? goal : { rest: true }) as Record<string, unknown>
+  const fits = typeof objective === 'string' && objective.trim() !== '' && objective.length <= 4000 && Object.keys(rest).length === 0 &&
+    (budget === undefined || (Number.isInteger(budget) && (budget as number) > 0))
+  if (!fits) throw fail('bad_input', `goal must be { objective: 1 to 4000 characters, token_budget?: a whole number above 0 }${nullable ? ', or null to clear it' : ''}`)
+  return { objective: objective as string, ...(budget === undefined ? {} : { token_budget: budget as number }) }
 }
 
 // A long-poll's length in ms, at most 25 s.
@@ -96,13 +107,14 @@ export function createHttp(bridge: Bridge) {
       const sandbox = field(body, 'sandbox', false, ['workspace-write', 'read-only']) as Sandbox | undefined
       const network = body.network as boolean | undefined
       if (!['boolean', 'undefined'].includes(typeof network)) throw fail('bad_input', 'network must be true or false')
+      const goal = goalField(body, false) ?? undefined
       await ready()
-      return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier, worktree }) }
+      return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier, worktree, goal }) }
     },
     'POST /sessions/:id/send': async (body, _query, _signal, id) => {
       owned(body, id)
       const mode = field(body, 'mode', false, ['auto', 'steer', 'new_turn']) as SendInput['mode']
-      const input = { message: field(body, 'message', true) as string, mode, model: field(body, 'model'), effort: field(body, 'effort') }
+      const input = { message: field(body, 'message', true) as string, mode, model: field(body, 'model'), effort: field(body, 'effort'), goal: goalField(body, true) }
       sessions.guard(id, true) // deleted and archived say so even when Codex is unavailable
       await ready()
       const { delivered: how, turn_id } = await sessions.send(id, input)

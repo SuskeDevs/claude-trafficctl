@@ -15,6 +15,7 @@ const before = new Map<string, Message[]>() // method to notifications sent just
 const running = new Map<string, unknown>() // thread id to its running turn id
 let threads = 0
 let turns = 0
+const goals = new Map<string, Record<string, unknown>>() // thread id to its goal, as thread/goal/set leaves it
 // For the restore tests: the thread id prefix, and the threads Codex has deleted or archived
 // (FAKE_THREADS, { deleted, archived }), as the live app-server answers about them (finding 18).
 const prefix = process.env.FAKE_THREAD_PREFIX ?? 'thr-'
@@ -158,6 +159,20 @@ function handle(message: Message): void {
       if (params.cursor == null) return answer(id, { data: [model('model-a', ['low', 'high'], ['fast'])], nextCursor: 'page-2' })
       return answer(id, { data: [model('model-b', ['medium'], [], true)], nextCursor: null })
     }
+    case 'thread/goal/set': {
+      // As the live 0.172 answers (a no-turn probe): the goal back, and thread/goal/updated with no turn id.
+      const threadId = String(params.threadId)
+      const old = goals.get(threadId) ?? {}
+      const keep = (key: string, fallback: unknown) => (params[key] !== undefined ? params[key] : old[key] ?? fallback)
+      const goal = { threadId, objective: keep('objective', ''), status: keep('status', 'active'), tokenBudget: keep('tokenBudget', null), tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 }
+      goals.set(threadId, goal)
+      answer(id, { goal })
+      return notify('thread/goal/updated', { threadId, turnId: null, goal })
+    }
+    case 'thread/goal/clear':
+      goals.delete(String(params.threadId))
+      answer(id, { cleared: true })
+      return notify('thread/goal/cleared', { threadId: params.threadId })
     case 'thread/unsubscribe':
       return answer(id, { status: 'unsubscribed' })
     case 'thread/read':

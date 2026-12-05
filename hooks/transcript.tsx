@@ -21,6 +21,7 @@ export type TranscriptElements = { Box: ElementConstructor<BoxProps>; Text: Elem
 export type CodexReport = {
   thread_id: string; final_message: string | null; final_message_truncated?: boolean; log_path: string | null
   commands?: { command: string; exit_code: number | null }[]; files_changed?: { path: string; kind: string; added: number; removed: number }[]
+  goal?: { objective: string; status: string; token_budget: number | null; tokens_used: number } | null
 }
 /** One line of what Codex said or did, from the bridge's /activity: `from` names the Codex subagent, null for the session's own thread. */
 export type Activity = { text: string; from: string | null }

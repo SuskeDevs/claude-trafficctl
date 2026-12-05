@@ -347,3 +347,65 @@ test('restored sessions keep their cx-N or take the next, take marks from Codex 
   assert.deepEqual([summary?.version, summary?.thread_id, summary?.mark, summary?.state, summary?.command_count, summary?.ended_at !== null], [1, 'thr-1', 'deleted', 'interrupted', 0, true])
   assert.equal(saved.get('cx-4')?.mark, 'deleted')
 })
+
+const GOAL = { objective: 'Finish the migration and keep tests green', token_budget: 40_000 }
+const goalOf = (status: string, extra: object = {}) => ({ objective: GOAL.objective, status, token_budget: 40_000, tokens_used: 0, time_used_s: 0, ...extra })
+
+test('a goal on start is set paused before the first turn and active once it runs, both with origin user', async (t) => {
+  const { sessions, client } = setup(t)
+  assert.deepEqual((await sessions.start({ ...task, goal: GOAL })).goal, goalOf('active'))
+  const { messages } = await client.request<{ messages: { method?: string; params?: Record<string, unknown> }[] }>('fake/received')
+  const calls = messages.filter((m) => m.method?.startsWith('thread/') || m.method === 'turn/start').map((m) => [m.method, m.params?.status])
+  assert.deepEqual(calls, [['thread/start', undefined], ['thread/goal/set', 'paused'], ['turn/start', undefined], ['thread/goal/set', 'active']])
+  const [paused, active] = messages.filter((m) => m.method === 'thread/goal/set').map((m) => m.params)
+  assert.deepEqual(paused, { threadId: 'thr-1', origin: 'user', objective: GOAL.objective, status: 'paused', tokenBudget: 40_000 })
+  assert.deepEqual(active, { threadId: 'thr-1', origin: 'user', status: 'active' })
+})
+
+test('send sets a goal around its new turn, steers with one, and null clears it', async (t) => {
+  const { sessions, note, sent } = setup(t)
+  assert.equal((await sessions.start(task)).goal, null)
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-1') })
+  await sessions.send('cx-1', { message: 'Next part.', goal: { objective: 'Ship it' } })
+  assert.deepEqual((await sent('thread/goal/set')).map((p) => [p.objective, p.status, p.tokenBudget]), [['Ship it', 'paused', null], [undefined, 'active', undefined]])
+  assert.equal(sessions.report('cx-1')?.goal?.status, 'active')
+  assert.equal((await sessions.send('cx-1', { message: 'Stop at the docs.', goal: null })).delivered, 'steered')
+  assert.deepEqual([await sent('thread/goal/clear'), sessions.report('cx-1')?.goal], [[{ threadId: 'thr-1', origin: 'user' }], null])
+})
+
+test('with the goal active a completed turn is a step: the session runs on, follows Codex\'s own turns, and ends when the goal stops or none comes', async (t) => {
+  const saved = new Map<string, SessionSummary>()
+  const { sessions, events, note, sent } = setup(t, { goalGraceMs: 100, saveSummary: (id, summary) => void saved.set(id, summary) })
+  await sessions.start({ ...task, goal: GOAL })
+  const progress = { threadId: 'thr-1', objective: GOAL.objective, status: 'active', tokenBudget: 40_000, tokensUsed: 1200, timeUsedSeconds: 30, createdAt: 1, updatedAt: 2 }
+  await note('thread/goal/updated', { threadId: 'thr-1', turnId: 'turn-1', goal: progress })
+  assert.deepEqual(sessions.report('cx-1')?.goal, goalOf('active', { tokens_used: 1200, time_used_s: 30 }))
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-1') })
+  assert.deepEqual([sessions.report('cx-1')?.state, sessions.health().running], ['running', 1])
+  await note('turn/started', { threadId: 'thr-1', turn: { id: 'turn-7', status: 'inProgress', items: [], error: null } })
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-7') })
+  await note('thread/goal/updated', { threadId: 'thr-1', turnId: 'turn-7', goal: { ...progress, status: 'complete' } })
+  assert.deepEqual([sessions.report('cx-1')?.state, sessions.report('cx-1')?.turn_id], ['completed', 'turn-7'])
+  assert.deepEqual(events.filter((e) => e.type.startsWith('turn.')).map((e) => [e.type, e.turn_id]), [['turn.started', 'turn-1'], ['turn.started', 'turn-7'], ['turn.completed', 'turn-7']])
+  assert.equal(saved.get('cx-1')?.goal?.status, 'complete')
+
+  // Active again and no next turn: the session ends after the grace. stop pauses an active goal first.
+  await sessions.send('cx-1', { message: 'One more.', goal: GOAL })
+  await note('turn/completed', { threadId: 'thr-1', turn: ended('turn-2') })
+  await sleep(150)
+  assert.equal(sessions.report('cx-1')?.state, 'completed')
+  await sessions.send('cx-1', { message: 'And again.', goal: GOAL })
+  await sessions.stop('cx-1')
+  assert.deepEqual([(await sent('thread/goal/set')).at(-1)?.status, sessions.report('cx-1')?.goal?.status], ['paused', 'paused'])
+})
+
+test('summary.json and a restore keep the goal', async (t) => {
+  const saved = new Map<string, SessionSummary>()
+  const { sessions } = setup(t, { saveSummary: (id, summary) => void saved.set(id, summary) })
+  await sessions.start({ ...task, goal: GOAL })
+  const summary = saved.get('cx-1')!
+  assert.deepEqual(summary.goal, goalOf('active'))
+  const later = setup(t).sessions
+  assert.equal(later.restore(summary, true), 'cx-1')
+  assert.deepEqual(later.report('cx-1')?.goal, goalOf('active'))
+})

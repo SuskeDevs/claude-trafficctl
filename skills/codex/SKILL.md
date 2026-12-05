@@ -50,6 +50,15 @@ Call `status` before your first `start`. Its `defaults` field carries what the p
 
 `send` on a running turn steers it: use that for a small correction. For a new direction, wait for the turn to end first. An unrelated job gets its own session.
 
+## Goals (optional)
+
+A goal is Codex's own goals feature: an objective Codex keeps working on by itself, turn after turn, until it is met, it is blocked or its token budget runs out. The plugin never sets one. You choose, with `goal: { objective, token_budget }` on `start` or `send`.
+- Set one for a long, multi-step task where Codex tends to stop early. `token_budget` asks Codex to stop at that many tokens, but Codex may only record it without enforcing it (`codex features list` shows whether `token_budget` is on), so watch `tokens` in `status` and `stop` the session yourself if it runs past.
+- Leave it out for a short task, or when you want to review between steps: without a goal each turn ends and waits for you.
+- While the goal is active, a finished turn is a step: the session stays running and `wait` returns once the goal stops or Codex starts no next turn. Then review as in the loop. A goal that says it is complete is Codex's claim, not proof.
+- `send` with a goal sets or replaces it, and `goal: null` clears it. `stop` pauses an active goal; a later `send` with the same goal sets it going again.
+- `status` and `wait` give the goal: objective, status, tokens used of the budget and time spent.
+
 ## Approvals
 
 Codex asks only when it wants to leave its sandbox: network access, a write outside its folder, a change under `.git`. Commands inside the sandbox run without asking. `wait` returns at once with `reason: "approval"` or `"question"`, and an open approval also rides on the result of your next call to one of these tools. Requests from Codex's own subagents name the subagent in `from_subagent` and are yours to answer too.

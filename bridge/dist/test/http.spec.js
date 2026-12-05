@@ -63,6 +63,9 @@ test('the launcher starts a bridge that serves every route, and /shutdown interr
     assert.deepEqual([(await b.call('POST', '/sessions', start)).session.session_id, (await b.call('GET', '/nowhere')).status], ['cx-1', 404]);
     const bad = await b.call('POST', '/sessions', { owner: 'main', cwd: '/work/repo' });
     assert.deepEqual([bad.status, bad.ok, bad.error, bad.message], [400, false, 'bad_input', 'task must be a non-empty string']);
+    const goals = [{ objective: '' }, { objective: 'x', token_budget: 1.5 }, { objective: 'x', due: 1 }, null].map((goal) => b.call('POST', '/sessions', { ...start, goal }));
+    assert.deepEqual((await Promise.all(goals)).map((r) => [r.error, /^goal must be/.test(r.message)]), Array(4).fill(['bad_input', true]));
+    assert.equal((await b.call('POST', '/sessions/cx-1/send', { caller: 'a-2', message: 'x', goal: { objective: 'y'.repeat(4001) } })).error, 'bad_input');
     assert.equal((await b.call('POST', '/sessions/cx-9/stop', { caller: 'main' })).error, 'not_found');
     assert.deepEqual((await b.call('GET', '/models')).models, [
         { id: 'model-a', model: 'model-a', hidden: false, efforts: ['low', 'high'], tiers: ['fast'] },

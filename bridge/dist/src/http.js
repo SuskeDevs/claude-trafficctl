@@ -19,6 +19,18 @@ function field(input, key, required = false, allowed) {
     }
     return value;
 }
+// An optional goal: an objective of 1 to 4,000 characters (Codex's limit) and a token budget above 0; null too when it may be cleared.
+function goalField(input, nullable) {
+    const goal = input.goal;
+    if (goal === undefined || (goal === null && nullable))
+        return goal;
+    const { objective, token_budget: budget, ...rest } = (typeof goal === 'object' && goal !== null ? goal : { rest: true });
+    const fits = typeof objective === 'string' && objective.trim() !== '' && objective.length <= 4000 && Object.keys(rest).length === 0 &&
+        (budget === undefined || (Number.isInteger(budget) && budget > 0));
+    if (!fits)
+        throw fail('bad_input', `goal must be { objective: 1 to 4000 characters, token_budget?: a whole number above 0 }${nullable ? ', or null to clear it' : ''}`);
+    return { objective: objective, ...(budget === undefined ? {} : { token_budget: budget }) };
+}
 // A long-poll's length in ms, at most 25 s.
 function timeout(query, fallback) {
     const value = Number(query.timeout ?? fallback);
@@ -75,13 +87,14 @@ export function createHttp(bridge) {
             const network = body.network;
             if (!['boolean', 'undefined'].includes(typeof network))
                 throw fail('bad_input', 'network must be true or false');
+            const goal = goalField(body, false) ?? undefined;
             await ready();
-            return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier, worktree }) };
+            return { session: await sessions.start({ owner, task, cwd, name, model, effort, sandbox, network, serviceTier, worktree, goal }) };
         },
         'POST /sessions/:id/send': async (body, _query, _signal, id) => {
             owned(body, id);
             const mode = field(body, 'mode', false, ['auto', 'steer', 'new_turn']);
-            const input = { message: field(body, 'message', true), mode, model: field(body, 'model'), effort: field(body, 'effort') };
+            const input = { message: field(body, 'message', true), mode, model: field(body, 'model'), effort: field(body, 'effort'), goal: goalField(body, true) };
             sessions.guard(id, true); // deleted and archived say so even when Codex is unavailable
             await ready();
             const { delivered: how, turn_id } = await sessions.send(id, input);

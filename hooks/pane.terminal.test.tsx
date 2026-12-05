@@ -29,7 +29,8 @@ async function swarmOf($: Engine, on: On) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   const b = await bootBridge($, on)
   b.routes['GET /status'] = () => ({
-    sessions: [{ session_id: 'cx-1', thread_id: 't-root', state: 'running', final_message: 'Refactored the token check.\n\nTests pass.', log_path: '/logs/cx-1.md' }],
+    sessions: [{ session_id: 'cx-1', thread_id: 't-root', state: 'running', final_message: 'Refactored the token check.\n\nTests pass.', log_path: '/logs/cx-1.md',
+      goal: { objective: 'Token check refactored,\n tests green', status: 'active', token_budget: 40_000, tokens_used: 12_300, time_used_s: 90 } }],
     approvals: [APPROVAL],
   })
   await $.agent.spawn({
@@ -79,6 +80,7 @@ test('pressing a node shows its read-only detail: a transcript button for a Clau
   expect(await text(/Codex session ·/)).toBe('auth-refactor · Codex session · working')
   expect(await text(/^Resume/)).toBe('Resume       codex resume t-root')
   expect(await text(/^Last message/)).toBe('Last message Refactored the token check.')
+  expect(await text(/^Goal/)).toBe('Goal         Token check refactored, tests green · active · 12.3k of 40.0k tokens')
   expect(await text(/^Approval {5}/)).toBe('Approval     Codex session cx-1 asks to run `npm test` in /home/u/repo.')
   expect(await text(/^Owner/)).toBe('Owner        main')
   expect(await text(/^Model/)).toBe('Model        GPT X Low (gpt-x)')

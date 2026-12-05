@@ -125,6 +125,9 @@ test('each tool checks its input before it reaches the bridge', async ($, on) =>
     ['send', { session_id: 'cx-1' }, 'message is required'], ['send', { session_id: 'cx-1', message: 'x', mode: 'later' }, 'mode must be'],
     ['status', { all: 'yes' }, 'all must be'], ['stop', {}, 'one of the two'], ['stop', { session_id: 'cx-1', all_mine: true }, 'one of the two'],
     ['stop', { session_id: 'cx-1', mode: 'kill' }, 'mode must be'],
+    ['start', { task: 'x', goal: { objective: '' } }, 'goal must be { objective'], ['start', { task: 'x', goal: null }, 'goal must be'],
+    ['start', { task: 'x', goal: { objective: 'y', due: 'friday' } }, 'goal must be'],
+    ['send', { session_id: 'cx-1', message: 'x', goal: { objective: 'y', token_budget: 0 } }, 'or null to clear it'],
   ]
   for (const [name, input, why] of bad) expect(await use($, name, input)).toEqual({ ok: false, error: 'bad_input', message: expect.stringContaining(why) })
   expect(w.fetches).toEqual(['GET /health'])
@@ -199,6 +202,18 @@ test('a bridge that will not start gives bridge_failed with what the launcher sa
   await boot($, on, (w) => (w.launchOk = false))
 
   expect(await use($, 'status')).toEqual({ ok: false, error: 'bridge_failed', message: 'the trafficctl bridge did not start (code 1)' })
+})
+
+test('goal is optional on start and send, the owner\'s choice, and goes to the bridge as given, null too', async ($, on) => {
+  const { w } = await boot($, on, (w) => (w.sessions = [row(1, 'main')]))
+  const [start, send] = w.registered.map((t) => (t.inputSchema.properties as Record<string, Record<string, unknown>>).goal)
+  expect(start).toMatchObject({ type: 'object', required: ['objective'], additionalProperties: false, description: expect.stringContaining('the owner\'s choice') })
+  expect(send).toMatchObject({ type: ['object', 'null'], description: expect.stringContaining('null clears it') })
+  const goal = { objective: 'All tests green', token_budget: 50_000 }
+  await use($, 'start', { task: 'fix', goal })
+  await use($, 'send', { session_id: 'cx-1', message: 'next', goal: null })
+  expect(posts(w, '/sessions')).toEqual([expect.objectContaining({ task: 'fix', goal })])
+  expect(posts(w, '/sessions/cx-1/send')).toEqual([{ caller: 'main', message: 'next', goal: null }])
 })
 
 test('send and stop pass the caller and their input to the bridge, and its refusals back', async ($, on) => {

@@ -4,6 +4,9 @@
 // Each session's summary is saved as it runs, so a later bridge for the same
 // Claude session restores it (finding 18): finished, its thread resumed on the
 // next send, and marked when Codex has deleted or archived the thread.
+// A goal (Codex's goals feature) is set only when the owner asks for one. While it
+// is active Codex starts the next turn by itself when one ends, so such an end is a
+// step: the session runs on and follows Codex's turns until the goal stops.
 import { basename, dirname, isAbsolute } from 'node:path';
 import { RpcError } from './rpc.js';
 /** A bridge's own session folder (an absolute path ending in cx-N), else nothing: the restore never reads events from anywhere else. */
@@ -14,6 +17,7 @@ const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
 export const DELETED = 'Session deleted';
 const archivedNote = (threadId) => `Session archived in Codex. Run \`codex unarchive ${threadId}\` to bring it back, then send again.`;
 const iso = (ms) => (ms === undefined ? null : new Date(ms).toISOString());
+const toGoal = (g) => ({ objective: g.objective, status: g.status, token_budget: g.tokenBudget, tokens_used: g.tokensUsed, time_used_s: g.timeUsedSeconds });
 // developerInstructions on every thread (decision 27 b). The report is the
 // five-part report the codex-brief skill asks for (skills/codex-brief).
 export const WORKING_RULES = `You are working for a Claude Code agent, your reviewer, through the trafficctl plugin.
@@ -114,6 +118,25 @@ export function createSessions(client, options) {
         emit(s, 'session.marked', { thread_id: s.r.thread_id, mark: mark ?? null });
         persist(s);
     }
+    function applyGoal(s, goal) {
+        s.r.goal = goal;
+        persist(s);
+        if (s.continuing && goal?.status !== 'active')
+            end(s, 'completed', null, true); // the goal stopped, so Codex goes no further
+    }
+    // origin user: the owning agent is Codex's user here, as its turn input is; automatic is Codex's own lifecycle.
+    async function setGoal(s, params) {
+        applyGoal(s, toGoal((await client.request('thread/goal/set', { threadId: s.r.thread_id, origin: 'user', ...params })).goal));
+    }
+    /** A goal from start or send: null clears it; an object goes in with `status`, paused while no turn runs, since an active goal on an idle thread starts a turn. */
+    async function putGoal(s, goal, status) {
+        if (goal === null) {
+            await client.request('thread/goal/clear', { threadId: s.r.thread_id, origin: 'user' });
+            applyGoal(s, null);
+        }
+        else if (goal !== undefined)
+            await setGoal(s, { objective: goal.objective, status, tokenBudget: goal.token_budget ?? null });
+    }
     // On every turn: a thread-level sandbox alone left the network on in 0.171 (plan 4.4).
     const policy = ({ r }) => r.sandbox === 'read-only'
         ? { type: 'readOnly', networkAccess: r.network }
@@ -128,16 +151,22 @@ export function createSessions(client, options) {
         s.timer = setTimeout(() => end(s, 'completed', null, true), 250).unref();
     }
     function end(s, status, error, inferred = false) {
-        if (s.ended)
+        if (s.ended && !s.continuing)
             return;
         clearTimeout(s.timer);
-        Object.assign(s, { ended: true, endedAt: now() });
-        s.r.error = status === 'failed' ? (error ?? toError(null)) : null;
-        if (s.r.state !== 'closed')
-            s.r.state = status === 'inProgress' ? 'completed' : status;
         const text = s.finalAnswer ?? s.lastMessage;
         if (text !== null && s.r.turn_id !== null)
             s.r.log_path = options.saveFinal?.(s.r.session_id, s.r.turn_id, text) ?? null;
+        if ((status === 'completed' || status === 'inProgress') && s.r.goal?.status === 'active' && s.r.state !== 'closed' && !s.continuing) {
+            // A step of the goal: the session stays running, and ends if Codex starts no next turn within the grace.
+            Object.assign(s, { ended: true, endedAt: now(), continuing: true });
+            s.timer = setTimeout(() => end(s, 'completed', null, true), options.goalGraceMs ?? 15_000).unref();
+            return persist(s);
+        }
+        Object.assign(s, { ended: true, endedAt: s.continuing ? s.endedAt : now(), continuing: undefined });
+        s.r.error = status === 'failed' ? (error ?? toError(null)) : null;
+        if (s.r.state !== 'closed')
+            s.r.state = status === 'inProgress' ? 'completed' : status;
         emit(s, 'turn.completed', { thread_id: s.r.thread_id, turn_id: s.r.turn_id, status, inferred, error: s.r.error });
         persist(s);
     }
@@ -216,6 +245,14 @@ export function createSessions(client, options) {
             s.commandCount += 1;
         }
     }
+    // A turn on the root that no send started, as Codex starts for an active goal: the session runs it.
+    function follow(s, turnId) {
+        clearTimeout(s.timer);
+        Object.assign(s.r, { turn_id: turnId, state: 'running', error: null });
+        Object.assign(s, { ended: false, continuing: undefined, finalAnswer: null, lastMessage: null, endedAt: undefined, quiet: undefined });
+        emit(s, 'turn.started', { thread_id: s.r.thread_id, turn_id: turnId });
+        persist(s);
+    }
     function reduce(s, n) {
         if (n.method === 'thread/status/changed') {
             const { threadId, status } = n.params;
@@ -236,6 +273,8 @@ export function createSessions(client, options) {
             // The root's turn.started goes out when turn/start answers; only its current turn can end it.
             if (sub === undefined && n.method === 'turn/completed' && turn.id === s.r.turn_id)
                 end(s, turn.status, toError(turn.error));
+            if (sub === undefined && n.method === 'turn/started' && turn.id !== s.r.turn_id && s.r.state !== 'closed')
+                follow(s, turn.id);
             if (sub === undefined)
                 return;
             if (n.method === 'turn/started')
@@ -259,6 +298,9 @@ export function createSessions(client, options) {
             emit(s, 'tokens', { thread_id: threadId, total: tokenUsage.total.totalTokens, context_window: tokenUsage.modelContextWindow });
             persist(s);
         }
+        else if ((n.method === 'thread/goal/updated' || n.method === 'thread/goal/cleared') && n.params.threadId === s.r.thread_id) {
+            applyGoal(s, n.method === 'thread/goal/updated' ? toGoal(n.params.goal) : null);
+        }
         else if (n.method === 'thread/archived' || n.method === 'thread/unarchived' || n.method === 'thread/deleted') {
             if (n.params.threadId !== s.r.thread_id)
                 return;
@@ -274,11 +316,12 @@ export function createSessions(client, options) {
     // turn id, so none is matched against the previous turn's id.
     async function startTurn(s, message, model, effort) {
         const params = { threadId: s.r.thread_id, input: textInput(message), sandboxPolicy: policy(s), model, effort };
+        clearTimeout(s.timer); // a goal step's grace: this turn takes its place
         s.buffer = [];
         try {
             const { turn } = await client.request('turn/start', params);
             Object.assign(s.r, { turn_id: turn.id, state: 'running', error: null, commands: [], log_path: null, model: model ?? s.r.model, effort: effort ?? s.r.effort });
-            Object.assign(s, { ended: false, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined, quiet: undefined });
+            Object.assign(s, { ended: false, continuing: undefined, finalAnswer: null, lastMessage: null, turnStartedAt: now(), endedAt: undefined, quiet: undefined });
             s.files.clear();
             s.collabs.clear();
             emit(s, 'turn.started', { thread_id: s.r.thread_id, turn_id: turn.id });
@@ -304,10 +347,14 @@ export function createSessions(client, options) {
             config: FALLBACK, developerInstructions: WORKING_RULES,
         };
         const response = await client.request('thread/start', params);
+        // Paused until the first turn runs, so a goal Codex refuses fails the start before any work.
+        const goal = input.goal === undefined ? null : toGoal((await client.request('thread/goal/set', {
+            threadId: response.thread.id, origin: 'user', objective: input.goal.objective, status: 'paused', tokenBudget: input.goal.token_budget ?? null,
+        })).goal);
         const r = {
             session_id: `cx-${next++}`, thread_id: response.thread.id, name: input.name ?? null, owner: input.owner, state: 'running',
             model: response.model, effort: input.effort ?? response.reasoningEffort, cwd: input.cwd, sandbox, network: input.network ?? false,
-            turn_id: null, log_path: null, commands: [], error: null, last_activity: null,
+            turn_id: null, log_path: null, commands: [], error: null, last_activity: null, goal,
         };
         const s = {
             r, ended: true, turnStartedAt: now(), finalAnswer: null, lastMessage: null, window: null,
@@ -323,6 +370,9 @@ export function createSessions(client, options) {
             Object.assign(r, { state: 'failed', error: { kind: 'turn_start_failed', message: String(error) } });
             throw error;
         });
+        // Active while the turn runs, never after it ended (a failed turn would restart); otherwise the report shows it paused.
+        if (goal !== null && !s.ended)
+            await setGoal(s, { status: 'active' }).catch(() => undefined);
         return snapshot(s);
     }
     // auto and steer steer a running turn; a server error on the steer means the
@@ -357,6 +407,7 @@ export function createSessions(client, options) {
             if (steered) {
                 clearTimeout(s.timer); // the turn goes on past its earlier final answer
                 s.finalAnswer = null;
+                await putGoal(s, input.goal, 'active');
                 return { delivered: 'steered', turn_id: s.r.turn_id };
             }
         }
@@ -378,7 +429,10 @@ export function createSessions(client, options) {
             s.resume = undefined;
             setMark(s, undefined); // a thread Codex could not be asked about at restore is back
         }
+        await putGoal(s, input.goal, 'paused');
         await startTurn(s, input.message, input.model, input.effort);
+        if (input.goal && !s.ended)
+            await setGoal(s, { status: 'active' }).catch(() => undefined);
         return { delivered: 'new_turn', turn_id: s.r.turn_id };
     }
     // Steers one thread's turn, for a denial on a subagent's own turn (plan 4.5 row 12). Unlike
@@ -401,6 +455,11 @@ export function createSessions(client, options) {
                 throw error;
         };
         const interrupt = (params, ended) => client.request('turn/interrupt', params).then(ended, settle);
+        // An active goal is paused first, or Codex would start its next turn by itself; send with goal resumes it.
+        if (s.r.state !== 'closed' && s.r.goal?.status === 'active')
+            await setGoal(s, { status: 'paused' }).catch(settle);
+        if (s.continuing)
+            end(s, 'interrupted', null);
         if (s.r.state !== 'closed') {
             const subs = [...subTurns].filter(([threadId]) => s.subs.get(threadId)?.state === 'running');
             await Promise.all([
@@ -439,6 +498,7 @@ export function createSessions(client, options) {
             session_id: id, thread_id: threadId, name: saved.name ?? null, owner: saved.owner ?? 'main', state: cut(saved.state) ? 'interrupted' : saved.state ?? 'completed',
             model: saved.model ?? null, effort: saved.effort ?? null, cwd: saved.cwd ?? '', sandbox: saved.sandbox ?? 'workspace-write', network: saved.network ?? false,
             turn_id: saved.turn_id ?? null, log_path: saved.log_path ?? null, error: saved.error ?? null, commands: saved.commands ?? [], last_activity: null,
+            goal: saved.goal ?? null,
         };
         const endedAt = Date.parse(saved.ended_at ?? '') || now();
         const t = saved.tokens;
@@ -513,7 +573,7 @@ export function createSessions(client, options) {
             }
             return moved.map((s) => s.r.session_id);
         },
-        health: () => ({ sessions: sessions.size, running: [...sessions.values()].filter((s) => !s.ended && s.r.state !== 'closed').length }),
+        health: () => ({ sessions: sessions.size, running: [...sessions.values()].filter((s) => (!s.ended || s.continuing) && s.r.state !== 'closed').length }),
         // Plan 7.3: the app-server exited and its turns with it. Running turns end as failed, so
         // /wait returns and the orphan timer stops counting them; each open session resumes on its next send.
         lost(reason) {

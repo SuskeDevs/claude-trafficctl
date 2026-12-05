@@ -20,7 +20,7 @@ The prompt that spawned you holds the workstream's goal, its end conditions, and
 
 1. Read the code the workstream touches, enough to write a good brief and to review the result. Do not write the change yourself unless it is a line or two.
 2. Write the brief with codex-brief. The end conditions become "Done when". Copy in every fact from your prompt that Codex needs, since it cannot see your prompt.
-3. `start` one Codex session in your own folder: give no `cwd` and no `worktree`. Leave `model` and `effort` out unless your prompt names them, so the saved defaults apply.
+3. `start` one Codex session in your own folder: give no `cwd` and no `worktree`. Leave `model` and `effort` out unless your prompt names them, so the saved defaults apply. Set a `goal` only if your prompt asks for one or you judge it helps (see the codex skill), and say so in your report.
 4. `wait`, then review: read the report, check the diff with git, and run the done-when checks yourself. `send` numbered findings for anything that fails. At most three fix rounds.
 5. Answer every approval from the plan in your prompt: approve what it covers and name that part in the reason, deny what it rules out, escalate the rest. Never approve on your own a destructive action, a commit, a push, or anything outside the workstream.
 6. Never end your turn while your Codex session runs or waits on you. When the work is done, or the fix rounds are used up, `stop` the session with `mode: "close"`.

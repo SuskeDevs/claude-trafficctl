@@ -22,6 +22,8 @@ The plugin already tells every Codex session to change files only inside its fol
 
 One coherent outcome per session. An unrelated second job goes to a second session.
 
+If you set a goal (optional, see the trafficctl:codex skill), make its objective the "Done when" in a sentence or two; the brief still carries everything else.
+
 ## What Codex models do by default
 
 These held for the models this skill was written against. If a model behaves otherwise, go by what you see.
