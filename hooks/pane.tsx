@@ -1,10 +1,9 @@
 // The Swarm pane (plan 11.1, 11.3 and 11.4): a header with the counts, Codex
 // usage and the saved defaults; the drawing; the node list as Buttons with
 // hotkeys, which is the picker; and the picked node's details. The drawing is a
-// Raster of box-drawing characters on the terminal from 44 columns, its marks
-// moved between drawings by raster-motion.ts, a text tree below that and in
-// the inline seat, native cards in the desktop app (cards.tsx), and an Svg
-// with the product icons in VS Code and on mobile. Off the terminal a
+// Raster of box-drawing characters on the terminal from 44 columns, a text tree
+// below that and in the inline seat, native cards in the desktop app (cards.tsx),
+// and an Svg with the product icons in VS Code and on mobile. Off the terminal a
 // minimized pane shows the widget glance, and a list row is a Box of the kind's
 // 16 pixel icon and the Button, since a Button holds only strings and Text; the
 // terminal keeps the ✻ and ✾ glyphs.
@@ -37,7 +36,6 @@ import { KIND_LABEL, glyphOf, kindGlyph, modelName, oneLine, runOf, statusOf, te
 import { recentFlows } from './flows'
 import { isLive, PANE, readGraph } from './graph'
 import { roomyLayout } from './layout'
-import { VIEWER, addRasterMotionHooks, rasterDrawn, viewerKnown } from './raster-motion'
 import type { CodexReport } from './transcript'
 import { READ_MOST, agentTranscript, codexTranscript, transcriptView } from './transcript'
 import { widgetGlance } from './widget'
@@ -220,7 +218,6 @@ function foldDetail($: EngineInterface, n: GraphNode, folded: Folded, now: numbe
 }
 
 export function addPaneHooks(on: On): void {
-  addRasterMotionHooks(on)
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     if (e.viewport?.isFullscreen !== undefined) fullscreen = e.viewport.isFullscreen
     if (e.surface === 'terminal' && e.viewport !== undefined) terminalColumns = e.viewport.columns
@@ -262,16 +259,11 @@ export function addPaneHooks(on: On): void {
     const isDesktop = e.surface === 'desktop' && e.props.placement !== 'widget'
     const beside = isDesktop && e.props.bodyColumns >= SIDE_BY_SIDE
     if (e.surface === 'terminal') {
-      // The Raster's marks move between drawings (raster-motion.ts); the text trees stay still.
-      const raster = e.props.placement !== 'inline' && e.props.bodyColumns >= RASTER_FROM
-        ? rasterCells(roomyLayout(view.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), view.nodes, node?.id, recentFlows(view.nodes, await $.clock.now()))
-        : undefined
-      rasterDrawn($, PANE, 'graph', raster)
       if (e.props.placement === 'inline') return <Box flexDirection="column">{header}{tree}</Box>
-      if (raster !== undefined) {
-        const { Raster, Client } = $.ui.resolve(e)
-        // Beside it, the report of whether the marks may move: an empty Client, taking no room.
-        drawing = [<Raster key="graph" columns={raster.columns} rows={raster.rows} cells={raster.cells} />, <Client key={VIEWER} module="./viewer-client.tsx" props={{ known: viewerKnown() }} />]
+      if (e.props.bodyColumns >= RASTER_FROM) {
+        const { Raster } = $.ui.resolve(e)
+        const r = rasterCells(roomyLayout(view.nodes, e.props.bodyColumns, RASTER_BOX, RASTER_WIDEST), view.nodes, node?.id)
+        drawing = [<Raster key="graph" columns={r.columns} rows={r.rows} cells={r.cells} />]
       }
     } else {
       const elements = $.ui.resolve(e)

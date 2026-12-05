@@ -30,7 +30,7 @@ import type { Graph, GraphNode } from '../types'
 import type { DotPoint, DotProps } from './dots-client'
 import { kindClass } from './draw-svg'
 import type { Flow, Icons } from './draw-svg'
-import { KIND_LABEL, STATUS_LABEL, boxLabel, fitWords, glyphOf, kindGlyph, pulses, secondLine, treeRows } from './draw-text'
+import { KIND_LABEL, STATUS_LABEL, boxLabel, fitWords, glyphOf, kindGlyph, secondLine, treeRows } from './draw-text'
 import { FLOW_MS } from './flows'
 import type { TimedFlow } from './flows'
 import { isFinished } from './graph'
@@ -75,6 +75,8 @@ type Branch = { node: GraphNode; kids: Branch[] }
 
 const isCodex = (n: GraphNode): boolean => n.kind === 'codex' || n.kind === 'codex-sub'
 const asking = (n: GraphNode): boolean => n.approvals > 0 || n.status === 'needs-approval' || n.status === 'needs-answer'
+/** Whose status mark pulses, as the Svg's dot does: a node that works or waits on an approval or an answer, until it ends. */
+export const pulses = (n: GraphNode): boolean => !isFinished(n.status) && (n.status === 'working' || asking(n))
 /** `text`'s Button fill, out to `width` characters. */
 const fill = (text: string, width: number): string => FILL.repeat(Math.max(0, width - [...text].length))
 

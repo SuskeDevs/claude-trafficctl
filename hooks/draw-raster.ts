@@ -4,18 +4,11 @@
 // holds a kind glyph (✻ Claude, ✾ for GPT on Codex nodes), a status glyph and the
 // short label (boxLabel) cut at a word; the second, model and effort in words, dim. Edges are
 // drawn with │ ─ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼. Text and background stay the terminal's own
-// (0x01000000); the kind colours are mid-tones that read on light and dark.
-// What moves is listed beside the cells: each pulsing status glyph, and for each
-// Codex hand-off the line cells of its edge, which rasterFrame paints at a time
-// as cards.tsx's surface modules do on the desktop. Pure.
+// (0x01000000); the kind colours are mid-tones that read on light and dark. Pure.
 
 import type { GraphNode } from '../types'
-import { PASSES, PASS_MS } from './dots-client'
 import type { Layout } from './layout'
-import { boxLabel, fitWords, glyphOf, kindGlyph, oneLine, pulses, secondLine } from './draw-text'
-import { FLOW_MS } from './flows'
-import type { TimedFlow } from './flows'
-import { PULSE_STEP_MS } from './pulse-client'
+import { boxLabel, fitWords, glyphOf, kindGlyph, oneLine, secondLine } from './draw-text'
 
 /** The narrowest boxes: two glyphs and a 13-cell label on the first row. */
 export const RASTER_BOX = { boxWidth: 20 } as const
@@ -79,21 +72,9 @@ function clip(text: string, max: number): string[] {
   return chars.length <= max ? chars : [...chars.slice(0, Math.max(0, max - 1)), '…']
 }
 
-/** A colour halfway to mid grey: the dim step of a pulse and a fading dot, readable on light and dark. */
-const dimmed = (fg: number): number => [16, 8, 0].reduce((c, shift) => c | ((((fg >> shift) & 0xff) + 0x80) >> 1) << shift, 0)
-/** A dot's colour by its hand-off's tone; a Claude agent's hand-offs draw none. */
-const DOT_TONE: Partial<Record<TimedFlow['tone'], number>> = { codex: COLOURS.codex, amber: COLOURS.amber, ok: COLOURS.green }
+export type RasterCells = { columns: number; rows: number; cells: string }
 
-/**
- * The cells, and what moves on them: the cell and colour of each pulsing status glyph, and each
- * Codex hand-off's edge as its line cells from the parent to the child, never a box's own.
- */
-export type RasterCells = {
-  columns: number; rows: number; cells: string; bytes: Uint8Array
-  pulses: { i: number; fg: number }[]; dots: { path: number[]; up: boolean; fg: number; start: number }[]
-}
-
-export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: string | undefined, flows: readonly TimedFlow[] = []): RasterCells {
+export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: string | undefined): RasterCells {
   const columns = Math.max(1, Math.min(MAX_COLUMNS, l.columns))
   const rows = Math.max(1, Math.min(MAX_ROWS, l.rows))
   const chars = new Array<number>(columns * rows).fill(0x20)
@@ -110,7 +91,6 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
   const byId = new Map<string, GraphNode>()
   for (const n of nodes) if (!byId.has(n.id)) byId.set(n.id, n)
 
-  const pulsing: RasterCells['pulses'] = []
   for (const b of l.boxes) {
     const n = byId.get(b.id)
     if (n === undefined) continue
@@ -136,8 +116,6 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
     if (b.h >= 3) {
       put(b.x + 2, b.y + 1, kindGlyph(n), kindColour(n))
       put(b.x + 4, b.y + 1, glyphOf(n), glyphColour(n))
-      const i = at(b.x + 4, b.y + 1)
-      if (pulses(n) && i !== undefined) pulsing.push({ i, fg: glyphColour(n) })
       write(b.x + 6, b.y + 1, boxLabel(n, b.w - 7), b.w - 7, finished(n) ? COLOURS.dim : DEFAULT)
     }
     if (b.h >= 4) write(b.x + 2, b.y + 2, fitWords(secondLine(n), b.w - 3), b.w - 3, COLOURS.dim)
@@ -145,10 +123,7 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
 
   // Each edge marks the directions it leaves each cell by; the glyph comes from what meets there.
   const marks = new Map<number, { dirs: number; fg: number; rank: number }>()
-  const paths = new Map<string, number[]>()
   for (const e of l.edges) {
-    const path: number[] = []
-    paths.set(`${e.from}>${e.to}`, path)
     const [fg, rank] = edgeColour(byId.get(e.to))
     const mark = (x: number, y: number, dirs: number): void => {
       const i = at(x, y)
@@ -164,10 +139,7 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
       const step = Math.sign(len)
       const [toward, back] = vertical ? (step > 0 ? [D, U] : [U, D]) : step > 0 ? [R, L] : [L, R]
       for (let t = 0; t <= Math.abs(len) && step !== 0; t++) {
-        const [x, y] = [vertical ? a.x : a.x + t * step, vertical ? a.y + t * step : a.y]
-        mark(x, y, (t < Math.abs(len) ? toward : 0) | (t > 0 ? back : 0))
-        const i = at(x, y)
-        if (i !== undefined && !owned.has(i) && path[path.length - 1] !== i) path.push(i)
+        mark(vertical ? a.x : a.x + t * step, vertical ? a.y + t * step : a.y, (t < Math.abs(len) ? toward : 0) | (t > 0 ? back : 0))
       }
     }
   }
@@ -184,50 +156,13 @@ export function rasterCells(l: Layout, nodes: readonly GraphNode[], selectedId: 
     }
   }
 
-  // Each Codex hand-off once, on its edge's line cells, whichever way it goes.
-  const dots = new Map<string, RasterCells['dots'][number]>()
-  for (const f of flows) {
-    const [down, path] = [paths.get(`${f.from}>${f.to}`), paths.get(`${f.to}>${f.from}`)]
-    const child = byId.get(down === undefined ? f.from : f.to)
-    const fg = DOT_TONE[f.tone]
-    if ((down ?? path) === undefined || child === undefined || fg === undefined || (child.kind !== 'codex' && child.kind !== 'codex-sub')) continue
-    dots.set(`${f.from}>${f.to}:${f.tone}:${f.start}`, { path: down ?? path!, up: down === undefined, fg, start: f.start })
-  }
-
   const view = new DataView(new ArrayBuffer(columns * rows * 12))
   for (let i = 0; i < columns * rows; i++) {
     view.setUint32(i * 12, chars[i]!, true)
     view.setUint32(i * 12 + 4, fgs[i]!, true)
     view.setUint32(i * 12 + 8, DEFAULT, true)
   }
-  const bytes = new Uint8Array(view.buffer)
-  return { columns, rows, cells: base64(bytes), bytes, pulses: pulsing, dots: [...dots.values()] }
-}
-
-/**
- * The cells at `now` (in `$.clock.now()`'s milliseconds), as the desktop's surface modules draw them:
- * each pulsing glyph dim in every other 750 ms, each dot a ● on its edge's line cells, three passes of
- * 1.4 s down or up, dim over the last 15% of the hand-off and gone after it. `moved` names what differs
- * from the still cells, '' when nothing does, so a frame like the last need not be sent.
- */
-export function rasterFrame(r: RasterCells, now: number): { cells: string; moved: string } {
-  const dim = r.pulses.length > 0 && Math.floor(now / PULSE_STEP_MS) % 2 === 1
-  const shown = r.dots.flatMap(({ path, up, fg, start }) => {
-    const t = now - start
-    if (t < 0 || t >= Math.min(FLOW_MS, PASSES * PASS_MS) || path.length === 0) return []
-    const k = Math.min(path.length - 1, Math.floor(((t % PASS_MS) / PASS_MS) * path.length))
-    return [{ i: path[up ? path.length - 1 - k : k]!, fg: t >= 0.85 * FLOW_MS ? dimmed(fg) : fg }]
-  })
-  const moved = [...(dim ? ['pulse'] : []), ...shown.map(({ i, fg }) => `${i}:${fg}`)].join(',')
-  if (moved === '') return { cells: r.cells, moved }
-  const bytes = r.bytes.slice()
-  const view = new DataView(bytes.buffer)
-  if (dim) for (const { i, fg } of r.pulses) view.setUint32(i * 12 + 4, dimmed(fg), true)
-  for (const { i, fg } of shown) {
-    view.setUint32(i * 12, 0x25cf, true)
-    view.setUint32(i * 12 + 4, fg, true)
-  }
-  return { cells: base64(bytes), moved }
+  return { columns, rows, cells: base64(new Uint8Array(view.buffer)) }
 }
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
