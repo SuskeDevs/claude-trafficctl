@@ -110,3 +110,54 @@ test('a turn end on a root session nudges, a subagent turn does not, and an unde
   expect(w.sent).toEqual([{ to: 'a8', text: 'trafficctl: cx-81 (job-81) was interrupted. Read where it stopped with status.' }])
   expect(b.logs).toContain('the nudge to a8 was not delivered: gone')
 })
+
+/** A session as a wait or status result reports it to its owner. */
+const report = (n: number, owner: string, state: string) => ({ session_id: `cx-${n}`, thread_id: `thr-${n}`, owner, state, turn_id: `t-${n}`, final_message: 'done' })
+
+test('a turn end a wait already returned to its subagent owner is not nudged when its event comes after', async ($, on) => {
+  const w = agents(on, [{ id: 'a9', status: 'running' }])
+  const b = await bootBridge($, on)
+  b.routes['GET /wait'] = () => ({ reason: 'completed', sessions: [report(91, 'a9', 'completed')], approvals: [] })
+  b.emit([started(91, 'a9')])
+  await b.clock.settle()
+  // The wait returns first and stops counting as in flight; then the events loop brings the same turn.completed.
+  expect((await use($, 'wait', {}, 'a9')).reason).toBe('completed')
+  b.emit([turnEnd(91, 'completed')])
+  await b.clock.advance(60_000)
+  expect(w.sent).toEqual([])
+})
+
+test('lines waiting out the 30 s gap are dropped once a wait hands their turn end and approval to the owner; a turn still running is nudged later', async ($, on) => {
+  const w = agents(on, [{ id: 'a10', status: 'running' }])
+  const b = await bootBridge($, on)
+  b.emit([started(101, 'a10'), started(102, 'a10'), approval('ap-101', 101, 'a10')])
+  await b.clock.settle()
+  expect(w.sent.map((s) => s.text)).toEqual([asks('ap-101', 101)])
+  // Within the gap, session 101's turn ends and session 102 asks: two lines wait for the next nudge.
+  await b.clock.advance(5000)
+  b.emit([turnEnd(101, 'completed'), approval('ap-102', 102, 'a10')])
+  await b.clock.advance(5000)
+  b.routes['GET /wait'] = () => ({
+    reason: 'approval', sessions: [report(101, 'a10', 'completed'), report(102, 'a10', 'needs_approval')],
+    approvals: [{ approval_id: 'ap-102', session_id: 'cx-102', owner: 'a10' }],
+  })
+  expect((await use($, 'wait', {}, 'a10')).reason).toBe('approval')
+  await b.clock.advance(60_000)
+  expect(w.sent.map((s) => s.text)).toEqual([asks('ap-101', 101)])
+  // Session 102's turn had not ended in that result, so its end is still nudged.
+  b.emit([turnEnd(102, 'completed')])
+  await b.clock.settle()
+  expect(w.sent.map((s) => s.text)).toEqual([asks('ap-101', 101), `trafficctl: cx-102 (job-102) ${DONE}`])
+})
+
+test('a status result counts for the caller\'s own sessions only', async ($, on) => {
+  const w = agents(on, [{ id: 'a11', status: 'running' }, { id: 'a12', status: 'running' }])
+  const b = await bootBridge($, on)
+  b.routes['GET /status'] = () => ({ sessions: [report(111, 'a11', 'completed'), report(112, 'a12', 'completed')], approvals: [] })
+  b.emit([started(111, 'a11'), started(112, 'a12')])
+  await b.clock.settle()
+  await use($, 'status', { all: true }, 'a11')
+  b.emit([turnEnd(111, 'completed'), turnEnd(112, 'completed')])
+  await b.clock.settle()
+  expect(w.sent).toEqual([{ to: 'a12', text: `trafficctl: cx-112 (job-112) ${DONE}` }])
+})

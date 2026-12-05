@@ -13,7 +13,7 @@ import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { codexSettings, getDefaults } from './defaults'
 import { graphEvents, graphSnapshot } from './graph'
-import { nudgeEvents, setNudges, trackWait } from './nudge'
+import { handedOut, nudgeEvents, setNudges, trackWait } from './nudge'
 import { ensureWorktree, validateStartPlace } from './worktree'
 
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
@@ -25,7 +25,7 @@ type Prop = {
   minimum?: number; maximum?: number; items?: { type: 'string' }; additionalProperties?: Strings | false
 } | { type: 'object' | ['object', 'null']; required: string[]; additionalProperties: false; properties: Record<string, Prop>; description: string }
 type Schema = { type: 'object'; required?: string[]; additionalProperties: false; properties: Record<string, Prop> }
-type Report = { session_id: string; owner?: string; state: string; cwd: string; sandbox: string }
+type Report = { session_id: string; owner?: string; state: string; cwd: string; sandbox: string; turn_id?: string | null }
 /** The settings start reads, from userConfig. */
 type Ctx = { maxRunningSessions: number; minFreeGb: number }
 
@@ -111,6 +111,21 @@ const sessionsOf = (reply: Reply): Report[] => (Array.isArray(reply.sessions) ? 
 const caller = (e: Input): string => (typeof e.agentId === 'string' ? e.agentId : 'main')
 const id = (value: unknown): string => encodeURIComponent(String(value))
 const strings = (value: unknown): boolean => Array.isArray(value) && value.every((s) => typeof s === 'string')
+
+/**
+ * What a wait or status result handed its caller, told to the nudges: the ended turn of each of
+ * the caller's own sessions in it, and the caller's approvals in it. A session still running or
+ * waiting on an approval or an answer has not ended its turn, so its end is still to come.
+ */
+function handOut(owner: string, result: Result): void {
+  if (!result.ok) return
+  const sessions = (Array.isArray(result.sessions) ? result.sessions : []) as Report[]
+  const approvals = (Array.isArray(result.approvals) ? result.approvals : []) as Partial<Approval>[]
+  handedOut(
+    sessions.flatMap((r) => (r.owner === owner && !isLive(r) && typeof r.turn_id === 'string' ? [{ sessionId: r.session_id, turnId: r.turn_id }] : [])),
+    approvals.flatMap((a) => (a.owner === owner && typeof a.approval_id === 'string' ? [a.approval_id] : [])),
+  )
+}
 
 /** A failed bridge reply as a tool result: its code, message and retry_after pass through. */
 function fromReply(reply: Reply): Failure {
@@ -390,11 +405,22 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   on('tool.run', { tool: 'mcp__trafficctl__send' }, async ($, e) => answer(await send($, e).catch(crashed)))
   on('tool.run', { tool: 'mcp__trafficctl__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
   on('tool.run', { tool: 'mcp__trafficctl__answer' }, async ($, e) => answer(await answerApproval($, e).catch(crashed)))
-  on('tool.call', { tool: 'mcp__trafficctl__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
+  on('tool.call', { tool: 'mcp__trafficctl__status' }, async ($, e) => {
+    const result = await status($, e).catch(crashed)
+    handOut(caller(e), result)
+    return answer(result)
+  })
   on('tool.call', { tool: 'mcp__trafficctl__wait' }, async ($, e, next) => {
-    // While it is in flight, no nudge goes to its caller for what it returns on by itself.
+    // While it is in flight, no nudge goes to its caller for what it returns on by itself; nor,
+    // once it has returned, for what it handed out, which is marked before it stops counting.
     const done = trackWait(caller(e), Array.isArray(e.session_ids) ? e.session_ids.map(String) : undefined)
-    return answer(await wait($, e, next.signal).catch(crashed).finally(done))
+    try {
+      const result = await wait($, e, next.signal).catch(crashed)
+      handOut(caller(e), result)
+      return answer(result)
+    } finally {
+      done()
+    }
   })
   // A loop that starts while Codex is unavailable is not shown the tools. A
   // loop shown them earlier keeps them, and its calls get `unavailable`.

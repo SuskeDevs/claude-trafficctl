@@ -5,9 +5,11 @@
 // goes only to a subagent or teammate the agent list shows running a turn now,
 // since a send to a finished one resumes it from its transcript, a whole turn,
 // and never to main. Nothing goes while a wait of the owner's that covers the
-// event is in flight. Each event is nudged once, and an owner gets at most one
-// message per 30 s: what comes in between goes into the next. A nudge answers
-// nothing: the approvalSeconds escalation to the person stays as it is.
+// event is in flight, nor for a turn end or an approval that a wait or status
+// result already handed to the owner, whether its event came before the result
+// or after it. Each event is nudged once, and an owner gets at most one message
+// per 30 s: what comes in between goes into the next. A nudge answers nothing:
+// the approvalSeconds escalation to the person stays as it is.
 
 import type { EngineInterface } from 'claude-code'
 import type { Graph } from '../types'
@@ -15,11 +17,11 @@ import type { BridgeEvent } from './bridge-client'
 import { latestGraph } from './graph'
 
 const GAP_MS = 30_000
-/** One line waiting to go to an owner; approvalId is absent for a turn's end. */
-type Item = { sessionId: string; approvalId?: string; line: string }
+/** One line waiting to go to an owner, under its event's key; approvalId is absent for a turn's end. */
+type Item = { key: string; sessionId: string; approvalId?: string; line: string }
 
 let enabled = true
-const seen = new Set<string>() // the events nudged or passed over, by approval id or session and turn
+const seen = new Set<string>() // the events nudged, passed over or handed out in a tool result, by approval id or session and turn
 const pending = new Map<string, Item[]>() // by owner
 const timers = new Map<string, { cancel: () => void }>()
 const lastSent = new Map<string, number>()
@@ -40,6 +42,20 @@ export function trackWait(owner: string, ids: readonly string[] | undefined): ()
 const covered = (owner: string, i: Item): boolean =>
   (waits.get(owner) ?? []).some((w) => i.approvalId !== undefined || w.ids === undefined || w.ids.includes(i.sessionId))
 
+/** A turn end's key: its session and turn, from its event or from a tool result. */
+const turnKey = (sessionId: string, turnId: unknown): string => `${sessionId} ${String(turnId)}`
+
+/**
+ * From the wait and status tools' hooks, before a wait stops counting as in flight: the turn ends and
+ * approvals a result handed to their owner. Each is marked seen, so its event, when the /events loop
+ * brings it after the result, is not nudged, and a line for it still waiting to go is dropped.
+ */
+export function handedOut(turns: readonly { sessionId: string; turnId: string }[], approvalIds: readonly string[]): void {
+  const keys = new Set([...turns.map((t) => turnKey(t.sessionId, t.turnId)), ...approvalIds])
+  for (const key of keys) seen.add(key)
+  drop((i) => keys.has(i.key))
+}
+
 const clip = (text: string): string => {
   const line = text.split('\n')[0]!.trim()
   return line.length > 120 ? `${line.slice(0, 117)}...` : line
@@ -52,7 +68,7 @@ function nameOf(g: Graph, sessionId: string): string {
 }
 
 /** The owner and the line for an event worth a nudge, or undefined. */
-function itemOf(g: Graph, e: BridgeEvent): { key: string; owner: string; item: Item } | undefined {
+function itemOf(g: Graph, e: BridgeEvent): { owner: string; item: Item } | undefined {
   const sessionId = String(e.session_id)
   const name = nameOf(g, sessionId)
   if (e.type === 'approval.opened') {
@@ -64,13 +80,13 @@ function itemOf(g: Graph, e: BridgeEvent): { key: string; owner: string; item: I
     const line = e.kind === 'question'
       ? `trafficctl: ${who} asks question ${approvalId}: ${clip(questions[0]?.question ?? 'see status')} Answer it with the answer tool, or escalate.`
       : `trafficctl: ${who} waits on approval ${approvalId}: ${what}. Answer it with the answer tool from your plan, or escalate.`
-    return { key: approvalId, owner: String(e.owner), item: { sessionId, approvalId, line } }
+    return { owner: String(e.owner), item: { key: approvalId, sessionId, approvalId, line } }
   }
   const root = g.nodes.find((n) => n.kind === 'codex' && n.sessionId === sessionId)
   if (e.type !== 'turn.completed' || root?.id !== `c:${String(e.thread_id)}` || root.owner === undefined) return undefined
   const end = e.status === 'failed' ? 'failed its turn. Read the error with status.'
     : e.status === 'interrupted' ? 'was interrupted. Read where it stopped with status.' : 'finished its turn. Read the result with status or wait.'
-  return { key: `${sessionId} ${String(e.turn_id ?? e.seq)}`, owner: root.owner, item: { sessionId, line: `trafficctl: ${name} ${end}` } }
+  return { owner: root.owner, item: { key: turnKey(sessionId, e.turn_id ?? e.seq), sessionId, line: `trafficctl: ${name} ${end}` } }
 }
 
 /** Drops the lines a later event made stale. */
@@ -90,8 +106,8 @@ export async function nudgeEvents($: EngineInterface, events: readonly BridgeEve
       drop((i) => i.approvalId === undefined && i.sessionId === e.session_id)
     }
     const found = itemOf(g, e)
-    if (found === undefined || seen.has(found.key)) continue
-    seen.add(found.key)
+    if (found === undefined || seen.has(found.item.key)) continue
+    seen.add(found.item.key)
     if (found.owner === 'main' || covered(found.owner, found.item)) continue
     pending.set(found.owner, [...(pending.get(found.owner) ?? []), found.item])
     owners.add(found.owner)
@@ -110,10 +126,13 @@ async function schedule($: EngineInterface, owner: string): Promise<void> {
 
 async function flush($: EngineInterface, owner: string): Promise<void> {
   timers.delete(owner)
-  const items = (pending.get(owner) ?? []).filter((i) => !covered(owner, i))
+  const due = (): Item[] => (pending.get(owner) ?? []).filter((i) => !covered(owner, i))
+  if (due().length === 0) return void pending.delete(owner)
+  const row = (await $.agent.list()).find((agent) => agent.id === owner)
+  // Taken after the list is read: a wait may have handed out a line's event meanwhile, which dropped the line.
+  const items = due()
   pending.delete(owner)
   if (items.length === 0) return
-  const row = (await $.agent.list()).find((agent) => agent.id === owner)
   if (row?.status !== 'running') return $.ui.log(`no nudge for ${owner}: it is ${row?.status ?? 'not listed'}`, { to: 'debug' })
   lastSent.set(owner, await $.clock.now())
   const sent = await $.session.send({ to: { agentId: owner }, text: items.map((i) => i.line).join('\n') })
