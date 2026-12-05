@@ -179,7 +179,9 @@ async function viewTranscript($: EngineInterface, agentId: string, nodeId: strin
 /** /trafficctl (or /swarm): opens the pane with the keyboard; asked by the person, so it is placed at any width. `columns` is the terminal's. */
 export async function openPane($: EngineInterface, columns?: number): Promise<string> {
   const opened = await $.ui.open({ ...OPEN, columns: dockColumns(columns ?? terminalColumns), focus: true })
-  return opened.isPlaced ? 'Opened the Swarm pane.' : `The Swarm pane is open but not drawn yet: ${opened.reason}`
+  if (opened.isPlaced) return 'Opened the Swarm pane.'
+  // With no surface attached yet, the app draws the pane as it attaches: a moment later, as a rule.
+  return opened.reason.startsWith('no-surface') ? 'Opened the Swarm pane; it shows as soon as the app draws it.' : `The Swarm pane is open but not drawn yet: ${opened.reason}`
 }
 
 /**
@@ -271,7 +273,10 @@ export function addPaneHooks(on: On): void {
       if (e.props.placement === 'widget') return widgetGlance(g, elements, got?.rows)
       if (e.surface === 'desktop') {
         // Native cards: the app redraws its own Box and Text in place, where it reloaded the Svg's frame. They are the picker here.
-        const layout = { columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id) }
+        const layout = {
+          columns: beside ? TREE_COLUMNS : e.props.bodyColumns, pick: (id: string) => update($, selected, () => id), hotkey: (id: string) => hotkeys.get(id),
+          flows: recentFlows(view.nodes, await $.clock.now()),
+        }
         drawing = [swarmCards(view, node?.id, elements, layout, got?.rows)]
       } else {
         // The same nodes as drawn, pick and hand-offs give the same source and size, so a redraw for

@@ -1,6 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { FILL } from './cards'
 import { bootBridge, CORE } from './fake-bridge'
 
 const PANE = { title: 'Swarm', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } as const
@@ -34,13 +35,15 @@ const keyed = (b: Found, key: string) => kids(b).some((k) => k.props?.key === ke
 /** An element's shown text: its strings and its children's, in order. */
 const textOf = (el: unknown): string =>
   typeof el === 'string' ? el : typeof el === 'object' && el !== null ? ((el as Found).children ?? []).map(textOf).join('') : ''
+/** A card line's words, without the fill out to the card's width and the status mark after it. */
+const words = (el: unknown): string => textOf(el).split(FILL)[0]!
 /** Each card as [key, outline, colour, icon alt, label, its other lines], in document order. */
 async function cards(ui: { findAll: (q: { type: 'Box' }) => Promise<Found[]> }) {
   const boxes = (await ui.findAll({ type: 'Box' })).filter((b) => b.key?.startsWith('card:'))
   return boxes.map((b) => {
     const [row, ...more] = kids(b) as [Found, ...Found[]]
     const [icon, label] = kids(row) as [Found, Found]
-    return [b.key, b.props.borderStyle, b.props.borderColor, icon.props.alt, textOf(label), more.map(textOf).join(' / ')]
+    return [b.key, b.props.borderStyle, b.props.borderColor, icon.props.alt, words(label), more.map(words).join(' / ')]
   })
 }
 // A Button's press handle is new on each drawing, as the list rows' always were; what is drawn is the rest.

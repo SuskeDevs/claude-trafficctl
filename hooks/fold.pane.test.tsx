@@ -77,7 +77,9 @@ test('the fold node draws as a dim one-line card on desktop and as a group in th
   const desktop = await mount($, 'desktop')
   const card = await desktop.find({ type: 'Box', key: 'card:fold:c:t-1' })
   expect([card?.props.borderColor, card?.props.borderDimColor]).toEqual(['inactive', true])
-  expect((await desktop.find({ type: 'Button', key: 'fold:c:t-1' }))?.props.hotkey).toBe('3')
+  // Its one Button is filled out to the card's room less the hotkey's badge, so the whole card picks it.
+  const fold = await desktop.find({ type: 'Button', key: 'fold:c:t-1' })
+  expect([fold?.props.hotkey, fold?.text.replace(/\u2007+/, '|'), [...(fold?.text ?? '')].length]).toEqual(['3', '+30 finished|', 29])
   expect((await desktop.findAll({ type: 'Text', text: '+30 finished' })).length).toBe(1)
   await desktop.unmount()
 
