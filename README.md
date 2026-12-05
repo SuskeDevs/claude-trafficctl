@@ -15,7 +15,7 @@ The plugin is called `trafficctl`, also known as swarm: say "use trafficctl" or 
 
 ![The graph drawn as a picture: the main session, a planner, two managers, two Codex sessions and three Codex subagents, with one approval waiting](docs/pane-desktop-dark.png)
 
-*The picture drawing, which VS Code and mobile use. Captured at 0.1.0: labels now read "Opus 5.5 XHigh", and the desktop app draws the same graph as cards.*
+*The picture drawing, which the pane uses on mobile. Captured at 0.1.0: labels now read "Opus 5.5 XHigh".*
 
 The pane docked in a terminal (a test run with a stand-in Codex):
 
@@ -161,7 +161,7 @@ Esc stops the Claude turn but not Codex. `/trafficctl stop` interrupts every run
 
 ## How it works
 
-**The view.** The graph comes from Claude Code's own agent events and a poll of its agent list while an agent runs, so every Claude subagent and workflow agent shows whether or not Codex is used. Codex sessions and their subagents join it from the bridge's events. The terminal draws it with box-drawing characters (a text tree when narrow), the desktop app as cards, and VS Code and mobile as a picture. On the desktop the status mark of a node that works or waits on an approval or an answer pulses, and stays still under reduced motion; a click on a card's text lines picks the node. Finished nodes stay until the session ends, or until `/trafficctl clear` hides them. Past 60 shown nodes, the finished branches that ended longest ago fold into one "+N finished" node under their parent until 60 or fewer show; live work, open approvals and the picked node never fold, and Show all in the header unfolds them.
+**The view.** The graph comes from Claude Code's own agent events and a poll of its agent list while an agent runs, so every Claude subagent and workflow agent shows whether or not Codex is used. Codex sessions and their subagents join it from the bridge's events. The terminal draws it with box-drawing characters (a text tree when narrow), the desktop app as cards, and mobile as a picture. On the desktop the status mark of a node that works or waits on an approval or an answer pulses, and stays still under reduced motion; a click on a card's text lines picks the node. Finished nodes stay until the session ends, or until `/trafficctl clear` hides them. Past 60 shown nodes, the finished branches that ended longest ago fold into one "+N finished" node under their parent until 60 or fewer show; live work, open approvals and the picked node never fold, and Show all in the header unfolds them.
 
 **Six Codex tools.** Every Claude agent gets these, named `mcp__trafficctl__<tool>`:
 
@@ -238,7 +238,7 @@ Left unset, the defaults apply. Change them with `/plugin configure trafficctl@c
 ## Limits and known gaps
 
 - **Early-access plugin API.** The plugin uses Claude Code's plugin hooks API, which is early access. A Claude Code update can break it. `claude plugin validate` and `claude plugin test` in a clone show whether it still loads.
-- **Platforms.** Native Windows is not supported: use WSL. The plugin was built and run on Linux under WSL, in the terminal and the desktop app. macOS and VS Code have not been tried.
+- **Platforms.** Native Windows is not supported: use WSL. The plugin was built and run on Linux under WSL, in the terminal and the desktop app. macOS has not been tried.
 - **Pane width.** The docked pane asks for 64 columns, or 96 on a terminal of 160 columns or more, at most 45% of the terminal. A width you dragged the dock to, this session or an earlier one, wins.
 - **Codex trust entries.** Codex itself adds a `trust_level = "trusted"` entry to `~/.codex/config.toml` for each new repo it starts in. Remove them there if you do not want them.
 - **Codex token cost.** Even a tiny Codex turn has used 50,000 to 100,000 tokens, mostly cached input. Codex subagents add more. Each Claude session that uses Codex runs one bridge and one `codex app-server`.
