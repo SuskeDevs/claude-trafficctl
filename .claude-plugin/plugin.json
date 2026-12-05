@@ -34,6 +34,12 @@
       "default": 5,
       "min": 0,
       "max": 1000
+    },
+    "nudgeManagers": {
+      "type": "boolean",
+      "title": "Nudge busy agents",
+      "description": "Sends a short message to a busy subagent or teammate when a Codex session it owns waits on an approval or finishes a turn. Off, owners learn of approvals and finished turns only at their next trafficctl call.",
+      "default": true
     }
   }
 }

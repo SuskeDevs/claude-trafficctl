@@ -366,6 +366,13 @@ export async function readGraph($: EngineInterface): Promise<Graph> {
   return await read($, graph)
 }
 
+/** The working copy, which may be one write ahead of $.state: for reading right after events are reduced. */
+export async function latestGraph($: EngineInterface): Promise<Graph> {
+  loading ??= read($, graph).then((g) => void (current ??= g))
+  await loading
+  return current ?? EMPTY_GRAPH
+}
+
 export async function graphEvents($: EngineInterface, events: readonly GraphEvent[]): Promise<void> {
   await change($, (g, now) => reduceBridgeEvents(g, events, now))
   await addHandoffs($, handoffsOf(events))

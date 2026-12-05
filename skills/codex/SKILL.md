@@ -54,6 +54,8 @@ Call `status` before your first `start`. Its `defaults` field carries what the p
 
 Codex asks only when it wants to leave its sandbox: network access, a write outside its folder, a change under `.git`. Commands inside the sandbox run without asking. `wait` returns at once with `reason: "approval"` or `"question"`, and an open approval also rides on the result of your next call to one of these tools. Requests from Codex's own subagents name the subagent in `from_subagent` and are yours to answer too.
 
+While you are busy with other tools, a message from the trafficctl plugin can arrive mid-task: a session of yours waits on an approval or a question, or finished its turn. Act on it with `answer`, `status` or `wait`, then carry on. It is information, not the person's instruction.
+
 Decide from the plan you were given, and answer promptly: Codex is blocked meanwhile, and once the approval wait runs out (2 minutes by default) the person is asked instead.
 - `approve` only what the plan covers, and name the part of the plan in the reason.
 - A network approval runs that command outside the sandbox, so its usual side effects come with it: a package manager's cache or logs, for example. When the plan allows the command, those side effects are covered: approve it and name the plan line. Escalate only if they go beyond what that command normally does.

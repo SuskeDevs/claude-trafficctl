@@ -13,6 +13,7 @@ import type { OnEvents, Reply } from './bridge-client'
 import { availabilityNow, call, startEventLoop } from './bridge-client'
 import { codexSettings, getDefaults } from './defaults'
 import { graphEvents, graphSnapshot } from './graph'
+import { nudgeEvents, setNudges, trackWait } from './nudge'
 import { ensureWorktree, validateStartPlace } from './worktree'
 
 type Failure = { ok: false; error: string; message: string; [field: string]: unknown }
@@ -139,6 +140,7 @@ export function onBridgeEvents($: EngineInterface): OnEvents {
     $.ui.log(`bridge events ${events.map((e) => `${e.seq} ${e.type}`).join(', ')}`, { to: 'debug' })
     watchApprovals($, events)
     await graphEvents($, events)
+    await nudgeEvents($, events).catch((err: unknown) => $.ui.log(`nudging failed: ${String(err)}`, { to: 'debug' }))
     await noteBridgeUp($)
   }
 }
@@ -363,6 +365,7 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   const number = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
   const ctx: Ctx = { maxRunningSessions: number(options.maxRunningSessions, 4), minFreeGb: number(options.minFreeGb, 5) }
   setApprovalSeconds(number(options.approvalSeconds, 120))
+  setNudges(options.nudgeManagers !== false)
   const answer = (result: Result) => ({ result: JSON.stringify(result) })
   const crashed = (err: unknown): Failure => failure('bridge_failed', `the tool failed: ${err instanceof Error ? err.message : String(err)}`)
   on('tool.run', { tool: 'mcp__trafficctl__start' }, async ($, e) => answer(await start($, ctx, e).catch(crashed)))
@@ -370,7 +373,11 @@ export function addToolHooks(on: On, options: PluginOptions): void {
   on('tool.run', { tool: 'mcp__trafficctl__stop' }, async ($, e) => answer(await stop($, e).catch(crashed)))
   on('tool.run', { tool: 'mcp__trafficctl__answer' }, async ($, e) => answer(await answerApproval($, e).catch(crashed)))
   on('tool.call', { tool: 'mcp__trafficctl__status' }, async ($, e) => answer(await status($, e).catch(crashed)))
-  on('tool.call', { tool: 'mcp__trafficctl__wait' }, async ($, e, next) => answer(await wait($, e, next.signal).catch(crashed)))
+  on('tool.call', { tool: 'mcp__trafficctl__wait' }, async ($, e, next) => {
+    // While it is in flight, no nudge goes to its caller for what it returns on by itself.
+    const done = trackWait(caller(e), Array.isArray(e.session_ids) ? e.session_ids.map(String) : undefined)
+    return answer(await wait($, e, next.signal).catch(crashed).finally(done))
+  })
   // A loop that starts while Codex is unavailable is not shown the tools. A
   // loop shown them earlier keeps them, and its calls get `unavailable`.
   on('tool.offer', { tool: TOOLS.map((name) => `mcp__trafficctl__${name}` as const), for: 'list' }, async ($, e, next) =>

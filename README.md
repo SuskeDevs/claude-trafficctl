@@ -134,7 +134,7 @@ Workstream B: fix the flaky date tests. Codex may use the network only for npm i
 Do not commit.
 ```
 
-- **Approvals.** The owning agent answers most of them. One it escalates, or one left unanswered for 2 minutes, comes to you as a question: Approve, Approve for session (only when Codex offers it) or Deny.
+- **Approvals.** The owning agent answers most of them. A subagent or teammate busy with other tools gets a short message from the plugin when its session waits on one or finishes a turn, unless `nudgeManagers` is off; main never does. One it escalates, or one left unanswered for 2 minutes, comes to you as a question: Approve, Approve for session (only when Codex offers it) or Deny.
 - **Permission prompts** for `start`, `send`, `answer` and `stop`, until you add the allow rule under Settings.
 
 Esc stops the Claude turn but not Codex. `/trafficctl stop` interrupts every running Codex session. An interrupted session can be continued with `codex resume <thread id>`.
@@ -207,6 +207,7 @@ With nothing saved and none named in the history, no bridge is started.
 | `approvalSeconds` | 120 | How long an approval waits for its owning agent before you are asked (10 to 3600) |
 | `maxRunningSessions` | 4 | The most Codex sessions running at once in one Claude session (1 to 16) |
 | `minFreeGb` | 5 | No new worktree while the disk has less free space than this (0 to 1000) |
+| `nudgeManagers` | true | Sends a busy subagent or teammate a short message when its Codex session waits on an approval or finishes a turn. Off, it learns of them only at its next trafficctl call |
 
 Left unset, the defaults apply. Change them with `/plugin configure trafficctl@claude-trafficctl`, or at install with `--config approvalSeconds=180`.
 

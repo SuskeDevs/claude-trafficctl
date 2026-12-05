@@ -6,6 +6,7 @@ import { loadCleared, resetCleared } from './cleared'
 import { addCommandHooks, registerSwarmCommand } from './commands'
 import { applyClaudeDefault } from './defaults'
 import { addGraphHooks, readGraph, resetGraph, resumeGraph } from './graph'
+import { resetNudges } from './nudge'
 import { addPaneHooks, resetPane } from './pane'
 import { recheckStopped, restoreSession } from './restore'
 import { addToolHooks, onBridgeEvents, onBridgeSnapshot, registerTools } from './tools'
@@ -47,6 +48,7 @@ export const register: Register = (on, options) => {
     await resetGraph($)
     await resetPane($)
     await resetCleared($)
+    resetNudges()
     return next(e)
   })
 
