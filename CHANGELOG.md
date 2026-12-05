@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- An update reaches open sessions. After `/reload-plugins` the bridge moves to the new version as soon as no Codex turn runs and no approval waits; while Codex is busy you get one toast and the move waits for the first quiet moment. Codex sessions and their owners carry over. A reload also judges again the Claude agents shown as stopped.
+- `/trafficctl doctor` checks the setup, one line per check with the fix when one fails: the Codex CLI and its sign-in, Node 22 or newer, git, the state and socket folders, free disk, the bridge's version and the Codex usage left. It never starts the bridge.
+- `/trafficctl clear` hides finished nodes from the pane and says how many went. A finished node over live work stays, and so does one with an approval open. They stay hidden after a reload, restart or resume, and the history and bridge keep them.
+- `/trafficctl approvals`, and an Approvals section at the top of the pane whenever one is open: what Codex asks, who owns it and how long it has waited, with Approve, Approve for session (only when Codex offers it) and Deny, answered as you.
+- A subagent or teammate busy with other tools gets a short message when its Codex session waits on an approval or a question, or finishes a turn, at most one every 30 s. Never main, and never an agent that has finished. The approval wait before you are asked is unchanged. The new `nudgeManagers` setting turns it off.
+- Past 60 shown nodes, finished branches fold into one "+N finished" node under their parent, the ones that ended longest ago first. Live work, open approvals and the picked node never fold. Picking a fold lists what it holds; Show all and Fold in the header switch folding off and on.
+- `start` and `send` take an optional `goal` (an objective and an optional token budget), Codex's goals feature: Codex keeps starting turns by itself until the objective is met, it is blocked or the budget runs out. The plugin never sets one; the owning agent chooses, and the codex skill says when it helps. While a goal is active a finished turn is a step, so `wait` returns once the goal stops. `stop` pauses an active goal. The pane shows the goal in a Codex session's details.
+- Desktop cards cut each line to fit instead of spilling, and an open approval gets its own line. Restored Codex sessions show their elapsed time again, and the VS Code picture marks deleted and archived sessions.
+- The plugin has an icon.
+
 ## 0.2.2
 
 - Desktop: a clicked card keeps its size. The selected card is outlined in the text colour instead of a double outline, which was thicker and pulled the tree lines out of place.
