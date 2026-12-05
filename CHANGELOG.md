@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Desktop: the moving and pulsing dots are back on the cards. Each Codex hand-off sends a dot along the tree line between its two cards (a start going down, an approval going up in amber and its answer coming back, a finished turn going up in green), and the status mark of a node that works or waits on an approval or an answer pulses. Both run on the app's own clock, so the pane still redraws only when a hand-off starts and ends; under reduced motion the mark stays still and no dot is drawn.
+- Desktop: a click anywhere on a card picks it, not only on its text. The border, its padding and the icon are the only parts that do not.
+- Terminal: the box drawing pulses its marks and moves the hand-off dots too, repainting only the cells that change while the window has the focus. The narrow text tree stays still.
+- `/trafficctl` no longer says the pane is not drawn when the app is about to draw it.
+
 ## 0.3.0
 
 - An update reaches open sessions. After `/reload-plugins` the bridge moves to the new version as soon as no Codex turn runs and no approval waits; while Codex is busy you get one toast and the move waits for the first quiet moment. Codex sessions and their owners carry over. A reload also judges again the Claude agents shown as stopped.
