@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- Desktop: a card's status mark sits before its label, as on the terminal: icon, mark, label. Before, a finished card's ✓ ended its title line and was cut off when the label drew wider than the room counted for it, so some finished cards showed "…" or no ✓ at all. The title line's fill is now clipped instead, with no "…".
+
 ## 0.3.2
 
 - Desktop: the hand-off dots from 0.3.1 are gone, since the app did not draw them. The pulsing status mark stays.
