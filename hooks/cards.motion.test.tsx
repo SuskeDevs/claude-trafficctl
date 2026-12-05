@@ -29,18 +29,26 @@ async function quiet($: Engine, on: On) {
   return b
 }
 
-test('desktop: every card Button is filled to the inner width; a still mark ends the label Button, a pulsing one is a Client after it', async ($, on) => {
+test('desktop: every card Button is filled to the inner width; the status mark sits before the label Button, still as Text, pulsing as a Client', async ($, on) => {
   const b = await quiet($, on)
   b.emit([{ type: 'approval.opened', session_id: 'cx-1', thread_id: 't-root', approval_id: 'ap-1' }])
   await b.clock.advance(500)
   const ui = await mount($)
   const lines = async () => (await ui.findAll({ type: 'Button' })).filter((x) => /^(main|a:a1|c:t-\w+)(:status|:open)?$/.test(x.key ?? '')).map((x) => textOf(x))
   const pulses = async () => (await ui.findAll({ type: 'Client' })).filter((c) => c.key?.startsWith('pulse:')).map((c) => [c.key, c.props.module, c.props.props])
-  // A card 36 wide holds 32 cells: a label's Button gives 8 to the icon, two gaps, the mark and the hotkey's badge, and takes back 2 when the mark is in it.
+  // The card's first row, in order: as on the terminal, the icon, the mark, then the label's Button in its Box.
+  const row = async (key: string): Promise<El[]> => {
+    const objects = (el: El | undefined): El[] => (el?.children ?? []).filter((c): c is El => typeof c === 'object' && c !== null)
+    return objects(objects((await ui.find({ type: 'Box', key: `card:${key}` })) as El | undefined)[0])
+  }
+  const shape = async (key: string) => (await row(key)).map((c) => (c.props.key as string | undefined) ?? c.type)
+  const mark = async (key: string) => textOf((await row(key))[1])
+  // A card 36 wide holds 32 cells: a label's Button gives 8 to the icon, two gaps, the mark and the hotkey's badge.
   expect((await lines()).map((l) => [[...l].length, l.replace(/ +/g, '|')])).toEqual([
-    [26, 'main|◦'], [32, 'idle · this session|'], [24, 'auth manager|'], [32, 'working · m|'],
+    [24, 'main|'], [32, 'idle · this session|'], [24, 'auth manager|'], [32, 'working · m|'],
     [24, 'auth-refactor|'], [32, 'working · GPT X Low|'], [32, '1 approval waiting|'], [24, 'mapper|'], [32, 'working · GPT X|'],
   ])
+  expect([await shape('main'), await mark('main'), await shape('a:a1')]).toEqual([['Svg', 'Text', 'Box'], '◦', ['Svg', 'pulse:a:a1', 'Box']])
   expect(await pulses()).toEqual([
     ['pulse:a:a1', 'hooks/pulse-client.tsx', { glyph: '●', color: 'claude' }], ['pulse:c:t-root', 'hooks/pulse-client.tsx', { glyph: '!', color: 'warning' }],
     ['pulse:c:t-sub', 'hooks/pulse-client.tsx', { glyph: '●', color: 'suggestion' }],
@@ -50,10 +58,11 @@ test('desktop: every card Button is filled to the inner width; a still mark ends
   const steps = [await look()]
   for (const ms of [PULSE_STEP_MS, PULSE_STEP_MS]) steps.push(await ui.advance(ms).then(look))
   expect(steps).toEqual([false, true, false])
-  // Finished, the subagent's mark is plain Text at the end of its label's Button, and its pulse is gone.
+  // Finished, the subagent's mark is plain Text before its label's Button, and its pulse is gone.
   b.emit([{ type: 'turn.completed', session_id: 'cx-1', thread_id: 't-sub', status: 'completed' }])
   await b.clock.advance(500)
-  expect((await lines()).slice(7).map((l) => [[...l].length, l.replace(/ +/g, '|')])).toEqual([[26, 'mapper|✓'], [32, 'done · GPT X|']])
+  expect((await lines()).slice(7).map((l) => [[...l].length, l.replace(/ +/g, '|')])).toEqual([[24, 'mapper|'], [32, 'done · GPT X|']])
+  expect([await shape('c:t-sub'), await mark('c:t-sub')]).toEqual([['Svg', 'Text', 'Box'], '✓'])
   expect((await pulses()).map(([key]) => key)).toEqual(['pulse:a:a1', 'pulse:c:t-root'])
   // Under reduced motion a mark stays in its colour, even half a cycle on.
   await ui.advance(PULSE_STEP_MS)

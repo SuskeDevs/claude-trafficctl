@@ -1,17 +1,18 @@
 // The desktop app's drawing of the swarm graph (plan 11.3, findings 9 and 19): a
 // native card per node, Box and Text in the app's own font and theme keys, so
 // text stays readable instead of shrinking with a picture. A card's first row
-// holds the kind's icon, its short label (boxLabel) and a status glyph; its
+// holds the kind's icon, a status glyph and its short label (boxLabel); its
 // second, the status in words, the model and effort; a third, any approval
 // waiting. Each line is a plain Button that picks the node, as the list rows do
 // on the other surfaces, and the card lights its outline under the pointer. A
 // desktop draws a native button on one line, so each line is cut after a word to
 // the card's width, and the card hides anything that still runs past its edge.
 // Each line's Button is filled out to the card's inner width, though the desktop
-// app still takes a click on its text alone; the label's Button ends in the
-// status mark. A node that works or waits on an approval or an answer has a
-// pulsing mark instead (pulse-client.tsx), which a Button cannot hold, so it sits
-// just after the label's Button.
+// app still takes a click on its text alone. The status mark sits before the
+// label's Button, as on the terminal, so a label that draws wider than its count
+// of cells loses the end of its fill, which is clipped, never the mark. A node
+// that works or waits on an approval or an answer has a pulsing mark there
+// instead (pulse-client.tsx).
 // Children hang under their parent from thin lines, as in a file tree: a rail
 // down the children and a branch to each card's title line, the last child's
 // rail ending at its branch. Box has no border on one side alone, so each line is
@@ -102,7 +103,7 @@ type Drawn = { selectedId: string | undefined; elements: CardElements; icons: Ic
 /**
  * A card `width` cells wide. Its label, its status line and any approvals waiting are each a plain
  * Button that picks the node, under the node's key, `<key>:status` and `<key>:open`, cut to the room inside the card
- * and filled out to it. A pulsing mark is a Client keyed `pulse:<key>` after the label's Button.
+ * and filled out to it. The status mark sits before the label's Button: a Text, or a pulsing Client keyed `pulse:<key>`.
  */
 function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, Svg, Button, Client }, icons, layout }: Drawn): RenderElement {
   const icon = icons?.[kindClass(n.kind)] ?? ''
@@ -126,10 +127,13 @@ function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, 
       </Box>
     )
   }
-  // The label's room; a still mark joins the Button after a gap, a pulsing one follows it.
+  // The label's room, after the icon and the status mark, as on the terminal.
   const area = room - BESIDE_LABEL - (hotkey === undefined ? 0 : HOTKEY_BADGE)
   const label = boxLabel(n, area)
   const pulse: PulseProps | undefined = pulses(n) && Client !== undefined ? { glyph: glyphOf(n), color: statusKey(n) } : undefined
+  const mark = pulse === undefined || Client === undefined
+    ? <Text color={statusKey(n)}>{glyphOf(n)}</Text>
+    : <Client key={`pulse:${n.id}`} module="./pulse-client.tsx" props={pulse} />
   return (
     <Box
       key={`card:${n.id}`} flexDirection="column" width={width} paddingX={1} borderColor={selected ? SELECTED : outline(n)} borderDimColor={ended && !selected}
@@ -137,13 +141,12 @@ function card(n: GraphNode, width: number, { selectedId, elements: { Box, Text, 
     >
       <Box flexDirection="row" alignItems="flex-start" gap={1}>
         {icon === '' ? <Text color={isCodex(n) ? 'suggestion' : 'claude'}>{kindGlyph(n)}</Text> : <Svg source={icon} alt={KIND_LABEL[n.kind]} width={16} height={16} />}
+        {mark}
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
           <Button key={n.id} plain {...(hotkey === undefined ? {} : { hotkey })} onPress={pick}>
-            <Text bold wrap="truncate-end" dimColor={ended}>{label}</Text>{fill(label, pulse === undefined ? area + 1 : area)}
-            {pulse === undefined ? <Text color={statusKey(n)}>{glyphOf(n)}</Text> : ''}
+            <Text bold wrap="truncate-end" dimColor={ended}>{label}</Text><Text wrap="clip">{fill(label, area)}</Text>
           </Button>
         </Box>
-        {pulse === undefined || Client === undefined ? [] : [<Client key={`pulse:${n.id}`} module="./pulse-client.tsx" props={pulse} />]}
       </Box>
       <Button key={`${n.id}:status`} plain onPress={pick}>
         <Text color={statusKey(n)} wrap="truncate-end">{status}</Text>{meta === '' ? '' : <Text dimColor wrap="truncate-end">{meta}</Text>}{fill(status + meta, room)}
